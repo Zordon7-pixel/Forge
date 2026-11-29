@@ -9,6 +9,14 @@ const { retireGarminCredentials } = require('../src/lib/garminCredentialRetireme
 // Owned memory only: no application DB, env, auth, accounts, or provider modules.
 const COUNT = "SELECT COUNT(*) AS count FROM user_settings WHERE key='garmin_credentials' AND user_id=?";
 const REMOVE = "DELETE FROM user_settings WHERE key='garmin_credentials' AND user_id=?";
+
+function assertRetirementSql(sql, expected) {
+  // Inspect the statement sent to the adapter, never JavaScript prose/comments.
+  assert.doesNotMatch(sql, /SELECT\s+(?:\*|value)\s+FROM|\bRETURNING\b/i,
+    'credential values and RETURNING are forbidden in executed SQL');
+  assert.equal(sql, expected, 'only exact owner COUNT or credential DELETE is permitted');
+}
+
 const owners = ['synthetic-a', 'synthetic-b', 'synthetic-empty'];
 const applyOptions = (ownerId, expectedCount) => ({
   mode: 'apply', ownerId, expectedCount,
@@ -58,7 +66,7 @@ function fixture(credentialOwners) {
     try {
       const result = await work({
         get: async (sql, params) => {
-          assert.equal(sql, COUNT, 'only exact owner COUNT is permitted');
+          assertRetirementSql(sql, COUNT);
           assert.equal(params.length, 1); assert.ok(owners.includes(params[0]));
           trace.push({ kind: 'count', owner: params[0] }); reads++;
           const row = db.prepare(sql).get(...params);
@@ -67,7 +75,7 @@ function fixture(credentialOwners) {
           return { count: faults.stringCount ? String(row.count) : row.count };
         },
         run: async (sql, params) => {
-          assert.equal(sql, REMOVE, 'only exact owner credential DELETE is permitted');
+          assertRetirementSql(sql, REMOVE);
           assert.equal(params.length, 1); assert.ok(owners.includes(params[0]));
           trace.push({ kind: 'delete', owner: params[0] });
           const result = db.prepare(sql).run(...params);
@@ -86,6 +94,20 @@ function fixture(credentialOwners) {
 
 let stage = 'initialization';
 async function main() {
+  stage = 'SQL oracle controls';
+  assert.doesNotThrow(() => assertRetirementSql(COUNT, COUNT));
+  assert.doesNotThrow(() => assertRetirementSql(REMOVE, REMOVE));
+  for (const [sql, expected] of [
+    [COUNT.replace('COUNT(*) AS count', 'value'), COUNT],
+    [COUNT.replace('COUNT(*) AS count', '*'), COUNT],
+    [COUNT.replace(' AND user_id=?', ''), COUNT],
+    [REMOVE.replace(' AND user_id=?', ''), REMOVE],
+    [`${REMOVE} RETURNING value`, REMOVE],
+    [`${REMOVE} rEtUrNiNg *`, REMOVE],
+  ]) {
+    assert.throws(() => assertRetirementSql(sql, expected), { code: 'ERR_ASSERTION' });
+  }
+
   for (const credentialOwners of [[], [owners[0]], [owners[0], owners[1]]]) {
     stage = 'zero/one/multiple owners and idempotence';
     const f = fixture(credentialOwners);
@@ -178,7 +200,9 @@ async function main() {
   const root = path.resolve(__dirname, '../..');
   const helper = path.join(root, 'backend/src/lib/garminCredentialRetirement.js');
   const source = fs.readFileSync(helper, 'utf8');
-  assert.doesNotMatch(source, /require\s*\(|\bimport\s|process\.env|console\.|SELECT\s+(?:\*|value)\s+FROM|RETURNING|createDecipher|\.decrypt\s*\(/i);
+  // SQL is checked at the adapter above. The helper's ordinary English comment
+  // "the latter returning { changes: integer }" must not trigger a SQL failure.
+  assert.doesNotMatch(source, /require\s*\(|\bimport\s|process\.env|console\.|createDecipher|\.decrypt\s*\(/i);
   for (const dir of ['backend/src', 'backend/scripts', 'frontend/src']) {
     function walk(location) {
       for (const entry of fs.readdirSync(location, { withFileTypes: true })) {
