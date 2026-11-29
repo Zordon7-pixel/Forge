@@ -28,6 +28,37 @@ assert.match(injury, /api\.get\('\/recovery\/sleep-history'\)\.catch\(\(\) => \(
 assert.match(injury, /setSleepNights\(Array\.isArray\(sleepRes\.data\?\.sleep\) \? sleepRes\.data\.sleep : \[\]\)/)
 assert.doesNotMatch(injury, /\/garmin\//)
 
+// Narrow source-contract regressions for the host's 320px recovery overflow.
+// These guard the responsive rules and wiring, not computed layout: Hermes must
+// still check actual parent content boxes and pixels at 320/390/1280 after build.
+const tabs = injury.slice(injury.indexOf('<div className="grid grid-cols-2'), injury.indexOf("{activeTab === 'pain'"))
+assert.match(tabs, /className="grid grid-cols-2 sm:grid-cols-4"/, 'two phone columns, four roomy desktop columns')
+assert.doesNotMatch(tabs, /gridTemplateColumns/, 'inline columns must not override responsive classes')
+for (const label of ['Pain Log', 'PT Exercises', 'Sleep', 'Recovery Progress']) {
+  assert.ok(tabs.includes(`label: '${label}'`), `keep the full ${label} tab label`)
+}
+assert.match(tabs, /minWidth: 0/)
+assert.match(tabs, /whiteSpace: 'normal'/)
+assert.match(tabs, /onClick=\{\(\) => setActiveTab\(tab.key\)\}/)
+assert.ok(tabs.includes('{tab.label}'))
+
+const milestones = injury.slice(injury.indexOf('{MILESTONE_FLOW.map('))
+assert.match(milestones, /justifyContent: 'space-between', gap: 8, marginBottom: 8/, 'space between milestone title and achieved date')
+assert.match(milestones, /flexWrap: 'wrap'[\s\S]*justifyContent: 'space-between'/, 'achieved date can wrap below its title')
+assert.match(milestones, /\{!locked && \(\s*<div style=\{\{ display: 'flex', flexWrap: 'wrap'/, 'date and action wrap within their own row')
+const dateInput = milestones.match(/<input\s+type="date"[\s\S]*?\/>/)?.[0]
+assert.ok(dateInput, 'retain the native milestone date picker')
+assert.match(dateInput, /flex: '1 1 150px', minWidth: 0, maxWidth: '100%'/, 'date has a wrap basis and can shrink within the row')
+assert.ok(dateInput.includes('value={milestoneDates[m.type] || today}'))
+assert.ok(dateInput.includes('onChange={e => setMilestoneDates(prev => ({ ...prev, [m.type]: e.target.value }))}'))
+assert.match(milestones, /onClick=\{\(\) => markMilestone\(m.type\)\}/)
+assert.match(milestones, /flexShrink: 0/, 'the action retains its readable width when wrapping')
+assert.ok(milestones.includes("{achieved ? 'Update' : 'Mark Achieved'}"))
+assert.match(injury, /api.post\('\/pt\/milestone', \{\s*type,\s*date: milestoneDates\[type\] \|\| today,/, 'marking still submits the selected milestone date')
+for (const surface of [tabs, milestones]) {
+  assert.doesNotMatch(surface, /overflow(?:X|Y)?:\s*['"](?:hidden|clip)['"]|textOverflow:|lineClamp:|overflow-hidden|truncate|text-ellipsis/, 'do not conceal overflowing labels or controls')
+}
+
 const settings = read('src/pages/Settings.jsx')
 assert.equal((settings.match(/data-device-provider="garmin"/g) || []).length, 1)
 const start = settings.indexOf('<div data-device-provider="garmin"')
@@ -68,5 +99,6 @@ assert.equal(imported[0].avgHeartRate, 140)
 assert.match(read('scripts/run-smoke-suite.mjs'), /file\.endsWith\('\.smoke\.mjs'\)/)
 
 console.log('GARMIN RETIREMENT UI CONTRACT SMOKE OK: historical reads, unavailable card, planned adapter, preserved manual FIT/file import')
+console.log('RECOVERY LAYOUT SOURCE CONTRACT OK: responsive tabs, wrapping milestone controls, retained date/action wiring; browser geometry pending')
 // This is source/contract coverage, not browser, live provider, or FIT binary QA.
 // Host QA also runs fitExport.smoke.mjs and watchWorkoutAvailability.smoke.mjs.

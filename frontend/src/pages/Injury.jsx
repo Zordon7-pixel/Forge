@@ -379,7 +379,7 @@ export default function Injury() {
         PT Recovery Module
       </h1>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, marginBottom: 14 }}>
+      <div className="grid grid-cols-2 sm:grid-cols-4" style={{ gap: 8, marginBottom: 14 }}>
         {[
           { key: 'pain', label: 'Pain Log' },
           { key: 'pt', label: 'PT Exercises' },
@@ -397,6 +397,8 @@ export default function Injury() {
               padding: '10px 8px',
               fontWeight: 700,
               fontSize: 13,
+              minWidth: 0,
+              whiteSpace: 'normal',
               cursor: 'pointer',
             }}
           >
@@ -978,7 +980,7 @@ export default function Injury() {
                       opacity: locked ? 0.6 : 1,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         {locked ? <Lock size={14} color="var(--text-muted)" /> : achieved ? <CheckCircle2 size={14} color="#22c55e" /> : <Circle size={14} color="var(--text-muted)" />}
                         <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{m.label}</span>
@@ -986,12 +988,12 @@ export default function Injury() {
                       {achieved && <span style={{ fontSize: 12, color: '#22c55e' }}>{formatDate(milestonesByType[m.type].date)}</span>}
                     </div>
                     {!locked && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                         <input
                           type="date"
                           value={milestoneDates[m.type] || today}
                           onChange={e => setMilestoneDates(prev => ({ ...prev, [m.type]: e.target.value }))}
-                          style={{ ...inputStyle, padding: '8px 10px', fontSize: 13 }}
+                          style={{ ...inputStyle, flex: '1 1 150px', minWidth: 0, maxWidth: '100%', padding: '8px 10px', fontSize: 13 }}
                         />
                         <button
                           onClick={() => markMilestone(m.type)}
@@ -1004,6 +1006,7 @@ export default function Injury() {
                             fontSize: 12,
                             fontWeight: 700,
                             cursor: 'pointer',
+                            flexShrink: 0,
                             whiteSpace: 'nowrap',
                           }}
                         >
