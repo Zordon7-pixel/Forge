@@ -86,7 +86,7 @@ async function armyFixture({ completeCoverage = false } = {}) {
   return {activityId:10000+week*10+day,startTimeGMT:date+'T08:00:00',startTimeLocal:date+'T08:00:00',activityType:{typeKey:'running'},distance:day===1?9200:day===2?5300:5000,duration:day===1?4000:day===2?2300:2200};
  })).flat();
  await require('../src/db/migrate').ensureProviderImportReceipts(sql=>db.exec(sql),'sqlite');
- assert.equal((await require('../src/lib/providerImportCoverage').sync({userId:f.owner,client:{getActivities:async offset=>offset===0?pages:[]},ingest:require('../src/routes/watchSync').ingestActivity,toPayload:require('../src/routes/garmin')._coverageTest.toIngestPayload,mutation:fixture.exports.withPlanningInputMutation,now:NOW})).status,'COMPLETE');
+ assert.equal((await require('../src/lib/providerImportCoverage').sync({userId:f.owner,client:{getActivities:async offset=>offset===0?pages:[]},ingest:require('../src/routes/watchSync').ingestActivity,toPayload:require('../src/routes/garmin').toIngestPayload,mutation:fixture.exports.withPlanningInputMutation,now:NOW})).status,'COMPLETE');
  // UNKNOWN coverage is deliberate; the complete-coverage negative is tested separately.
  if (!completeCoverage) db.prepare('DELETE FROM provider_import_receipts WHERE user_id=?').run(f.owner);
  db.prepare("UPDATE users SET timezone='America/New_York' WHERE id=?").run(f.owner);

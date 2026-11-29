@@ -117,7 +117,7 @@ export default function Injury() {
         api.get('/pt/exercises'),
         api.get('/pt/milestones'),
         api.get('/pt/readiness'),
-        api.get('/garmin/sleep').catch(() => ({ data: { sleep: [] } })),
+        api.get('/recovery/sleep-history').catch(() => ({ data: { sleep: [] } })),
       ])
       setActive(activeRes.data?.injuries || [])
       const all = allRes.data?.injuries || []

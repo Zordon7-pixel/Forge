@@ -365,7 +365,7 @@ async function main() {
   // Real server pagination + existing watchSync ingestion, entirely synthetic pages.
   const coverage = require('../src/lib/providerImportCoverage');
   const ingest = require('../src/routes/watchSync').ingestActivity;
-  const toPayload = require('../src/routes/garmin')._coverageTest.toIngestPayload;
+  const toPayload = require('../src/routes/garmin').toIngestPayload;
   const migrationCoverage = require('../src/db/migrate').ensureProviderImportReceipts;
   await migrationCoverage(sql=>db.exec(sql),'sqlite'); await migrationCoverage(sql=>db.exec(sql),'sqlite');
   const generated=[]; await migrationCoverage(sql=>generated.push(sql),'postgres');

@@ -8,6 +8,32 @@ const { analyzeRunHistory } = require('../lib/runHistory');
 const { getHrProfile } = require('../lib/hrZones');
 const { runActivitySql } = require('../lib/runActivity');
 
+// Historical imports remain readable without a subscription or live connection.
+router.get('/sleep-history', auth, async (req, res) => {
+  try {
+    const rows = await dbAll(
+      `SELECT
+        user_id, calendar_date, sleep_start_gmt, sleep_end_gmt,
+        deep_sleep_seconds, light_sleep_seconds, rem_sleep_seconds, awake_seconds, unmeasurable_seconds,
+        confirmation_type, retro, synced_at
+      FROM garmin_sleep
+      WHERE user_id=?
+        AND calendar_date >= ?
+        AND (confirmation_type IS NULL OR UPPER(confirmation_type) <> 'OFF_WRIST')
+      ORDER BY calendar_date DESC
+      LIMIT ?`,
+      [
+        req.user.id,
+        new Date(Date.now() - ((30 - 1) * 24 * 60 * 60 * 1000)).toISOString().slice(0, 10),
+        30,
+      ]
+    );
+    res.json({ sleep: rows || [] });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch sleep history' });
+  }
+});
+
 // ── Score normalization helpers ──────────────────────────────────────────────
 // Each provider has different scales. We normalize everything to 0-100.
 
@@ -240,13 +266,11 @@ router.get('/unified', auth, requirePremium('Full recovery dashboard'), async (r
 
     // Build connected sources summary
     const connectedSources = [];
-    const [garminRow, whoopRow, ouraRow] = await Promise.all([
-      dbGet("SELECT value FROM user_settings WHERE user_id = ? AND key = 'garmin_credentials'", [userId]).catch(() => null),
+    const [whoopRow, ouraRow] = await Promise.all([
       dbGet('SELECT display_name FROM whoop_tokens WHERE user_id = ?', [userId]).catch(() => null),
       dbGet('SELECT display_name FROM oura_tokens WHERE user_id = ?', [userId]).catch(() => null),
     ]);
 
-    if (garminRow?.value) connectedSources.push('garmin');
     if (whoopRow) connectedSources.push('whoop');
     if (ouraRow) connectedSources.push('oura');
     // Apple Health is present only when imported watch_sync rows exist.
