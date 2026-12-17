@@ -1,17 +1,11 @@
-const pg = require('./postgres');
-const bcrypt = require('bcryptjs');
-const { v4: uuidv4 } = require('uuid');
+const { requireDemoPassword, grantFounderPro } = require('./demoSeedPolicy');
 
-// Lifetime Pro accounts — these emails get is_pro=1 on every deploy (idempotent)
-const PRO_EMAILS = [
-  'bryanmadera@me.com', // Bryan — founder, lifetime Pro forever
-];
-
-/**
- * Idempotent seed for PostgreSQL
- * Checks if demo user exists before seeding
- */
 async function runSeed() {
+  const password = requireDemoPassword();
+  const pg = require('./postgres');
+  const bcrypt = require('bcryptjs');
+  const { v4: uuidv4 } = require('uuid');
+
   try {
     // Check if demo user already exists
     const existing = await pg.getOne(
@@ -19,10 +13,7 @@ async function runSeed() {
       ['demo@forge.app']
     );
 
-    if (existing) {
-      console.log('FORGE DB already seeded — skipping.');
-      return;
-    }
+    if (existing) return;
 
     const userId = uuidv4();
 
@@ -35,7 +26,7 @@ async function runSeed() {
         userId,
         'Bryan',
         'demo@forge.app',
-        bcrypt.hashSync('demo1234', 10),
+        bcrypt.hashSync(password, 10),
         15,
         'comeback',
         1,
@@ -107,43 +98,18 @@ async function runSeed() {
         [uuidv4(), userId, l.date, l.groups, l.intensity]
       );
     }
-
-    console.log('✅ FORGE seeded.');
-    console.log('   Login: demo@forge.app / demo1234');
-    console.log('   Profile: Bryan — comeback mode, 15mi/week, mentor coach');
-  } catch (error) {
-    console.error('❌ Seed failed:', error.message);
-    throw error;
+  } catch {
+    throw new Error('Demo seed failed');
   }
 
-  // Grant lifetime Pro to whitelisted emails (runs every deploy — idempotent)
-  try {
-    for (const email of PRO_EMAILS) {
-      const result = await pg.query(
-        'UPDATE users SET is_pro=1 WHERE email = $1',
-        [email]
-      );
-      if (result.rowCount > 0) {
-        console.log(`⭐ Pro granted: ${email}`);
-      }
-    }
-  } catch (err) {
-    // Non-fatal — log and continue
-    console.warn('Pro grant step skipped:', err.message);
-  }
+  await grantFounderPro(pg.query);
 }
 
-// Run seed if this is the main module
 if (require.main === module) {
-  runSeed()
-    .then(() => {
-      console.log('Seed runner finished.');
-      process.exit(0);
-    })
-    .catch((error) => {
-      console.error('Fatal seed error:', error);
-      process.exit(1);
-    });
+  runSeed().then(() => process.exit(0)).catch(() => {
+    console.error('Manual demo seed failed. Check FORGE_DEMO_PASSWORD and database access.');
+    process.exit(1);
+  });
 }
 
 module.exports = { runSeed };

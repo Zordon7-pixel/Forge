@@ -29,8 +29,8 @@ function runStaticAssetFallbackSmoke() {
   );
   assert.match(
     railwaySource,
-    /startCommand = "cd backend && node src\/db\/seed\.js; FORGE_GOAL_BACKWARD_V24_MODE=on FORGE_GOAL_BACKWARD_V24_AUDIENCE=all FORGE_GOAL_BACKWARD_V24_EXPECTED_REVISION=\$RAILWAY_GIT_COMMIT_SHA node src\/app\.js"/,
-    'Railway preserves seed/app ordering and starts the backend with public exact-revision activation'
+    /startCommand = "cd backend && FORGE_GOAL_BACKWARD_V24_MODE=on FORGE_GOAL_BACKWARD_V24_AUDIENCE=all FORGE_GOAL_BACKWARD_V24_EXPECTED_REVISION=\$RAILWAY_GIT_COMMIT_SHA node src\/app\.js"/,
+    'Railway starts the backend without demo seeding and with public exact-revision activation'
   );
   assert.match(
     railwaySource,

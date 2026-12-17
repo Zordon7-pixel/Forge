@@ -1,15 +1,21 @@
-const { dbGet, dbRun } = require('./index');
-const bcrypt = require('bcryptjs');
-const { v4: uuidv4 } = require('uuid');
-
-// Lifetime Pro accounts — granted is_pro=1 on every deploy (idempotent)
-const PRO_EMAILS = [
-  'bryanmadera@me.com', // Bryan — founder, lifetime Pro forever
-];
+const { requireDemoPassword, grantFounderPro } = require('./demoSeedPolicy');
 
 function rand(min, max) { return Math.random() * (max - min) + min; }
 
 async function runSeed() {
+  const password = requireDemoPassword();
+  try {
+    await seedDemo(password);
+  } catch {
+    // Diagnostics may return this message. Keep database and hashing errors private.
+    throw new Error('Demo seed failed');
+  }
+}
+
+async function seedDemo(password) {
+  const { dbGet, dbRun } = require('./index');
+  const bcrypt = require('bcryptjs');
+  const { v4: uuidv4 } = require('uuid');
   const email = 'demo@forge.app';
   let user = await dbGet('SELECT * FROM users WHERE email=?', [email]);
 
@@ -20,7 +26,7 @@ async function runSeed() {
         injury_notes, onboarded, coach_personality, run_days_per_week, lift_days_per_week)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
-      userId, 'Bryan Demo', email, bcrypt.hashSync('demo1234', 10),
+      userId, 'Bryan Demo', email, bcrypt.hashSync(password, 10),
       22, 'race', 0,
       'Healthy, preparing for a half marathon.',
       1, 'mentor', 4, 3
@@ -121,21 +127,14 @@ async function runSeed() {
     );
   }
 
-  // Grant lifetime Pro to whitelisted founder accounts (idempotent)
-  for (const email of PRO_EMAILS) {
-    try {
-      await dbRun('UPDATE users SET is_pro=1 WHERE email=?', [email]);
-      console.log(`⭐ Pro granted: ${email}`);
-    } catch (e) {
-      console.warn(`Pro grant skipped for ${email}:`, e.message);
-    }
-  }
-
-  console.log('FORGE seed ensured. Login: demo@forge.app / demo1234');
+  await grantFounderPro(dbRun);
 }
 
 if (require.main === module) {
-  runSeed().then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
+  runSeed().then(() => process.exit(0)).catch(() => {
+    console.error('Manual demo seed failed. Check FORGE_DEMO_PASSWORD and database access.');
+    process.exit(1);
+  });
 }
 
 module.exports = { runSeed };

@@ -12,7 +12,8 @@ if (!process.env.JWT_SECRET) {
   process.exit(1);
 }
 
-const { initDb } = require('./db');
+const { initDb, dbRun } = require('./db');
+const { grantFounderPro } = require('./db/demoSeedPolicy');
 const {
   getGoalBackwardV24Audience,
   getGoalBackwardV24Mode,
@@ -178,11 +179,10 @@ initDb()
       await require('./db/migrate').runAlwaysMigrations();
     } catch (err) {
       console.error('[FATAL] Always migrations failed:', err);
-      process.exit(1);
+      return process.exit(1);
     }
 
-    // Seed demo data after DB is ready
-    try { await require('./db/seed').runSeed(); } catch (e) { console.error('Seed error:', e.message); }
+    await grantFounderPro(dbRun);
     try { await require('./db/exercises-seed').seedExercises(); } catch (e) { console.error('Exercise seed error:', e.message); }
     app.listen(PORT, HOST, () => {
       console.log(`FORGE running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
