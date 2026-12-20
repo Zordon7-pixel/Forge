@@ -407,7 +407,8 @@ function racePlanWindow(raceDateValue, planningDateValue) {
   const currentMonday = mondayFor(planningDateValue);
   const raceWeekMonday = mondayFor(raceDateValue);
   let startDate = currentMonday;
-  const rawWeeks = Math.floor((parseISODate(raceWeekMonday) - parseISODate(startDate)) / (7 * 86400000)) + 1;
+  // ISO date-only strings parse at UTC midnight, so DST cannot shorten a calendar week.
+  const rawWeeks = (Date.parse(raceWeekMonday) - Date.parse(currentMonday)) / (7 * 86400000) + 1;
   const weeks = clamp(rawWeeks, 1, 20);
   if (rawWeeks > 20) startDate = addDays(raceWeekMonday, -(weeks - 1) * 7);
   return { startDate, weeks, startsLater: startDate > currentMonday };
