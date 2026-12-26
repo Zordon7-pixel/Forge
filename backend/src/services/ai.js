@@ -804,31 +804,28 @@ Find 2-3 alternative exercises that target the same primary muscle groups with a
   }
 }
 
-async function generateRecoveryAdjustment({ readinessScore, activeInjury, recentLoad, profile, userId }) {
+async function generateRecoveryAdjustment({ readinessScore, recentLoad, profile, userId, planningDateLocal, safetyKey }) {
   try {
-    const today = new Date().toISOString().slice(0, 10);
-    const cacheKey = makeCacheKey('recovery-adjustment', { userId, date: today });
+    // Only the route's verified, clear snapshot is eligible for advice.
+    if (!planningDateLocal || !safetyKey) return null;
+    const cacheKey = makeCacheKey('recovery-adjustment', {
+      userId, planningDateLocal, safetyKey, readinessScore, recentLoad, goal: profile?.goal_type,
+    });
     const cached = getCached(cacheKey);
     if (cached) return cached;
-
-    const injuryCtx = activeInjury
-      ? `Active injury: ${sanitize(activeInjury.body_part, 50)}, pain level ${Number(activeInjury.pain_level) || 'unknown'}/10`
-      : 'No active injuries';
 
     const prompt = `You are an expert running and strength coach. An athlete needs today's training adjusted based on recovery signals. Return JSON only with keys: recommendation, adjusted_intensity, skip_reason.
 
 Recovery signals:
-- Passive readiness score: ${Number.isFinite(Number(readinessScore)) ? `${Number(readinessScore)}/100` : 'data unavailable'}
-- ${injuryCtx}
+- Passive readiness score: ${Number.isFinite(readinessScore) ? `${readinessScore}/100` : 'data unavailable'}
 - Recent training load (last 7 days): ${sanitize(JSON.stringify(recentLoad), 500)}
 - Goal: ${sanitize(profile?.goal_type, 30) || 'fitness'}
 
 Rules:
 - recommendation: 2-3 sentences explaining what to do today and why. Reference specific signals. Sound like a coach, not an app.
 - adjusted_intensity: exactly one of "light", "moderate", or "hard"
-- skip_reason: if passive readiness is available and below 30, or an explicit injury record requires rest, provide a reason to skip. Otherwise null.
-- If passive readiness is unavailable, say it is unavailable and do not ask for a check-in.
-- Be conservative with explicit injury records.`;
+- skip_reason: if passive readiness is available and below 30, provide a reason to skip. Otherwise null.
+- If passive readiness is unavailable, say it is unavailable and do not ask for a check-in.`;
 
     const msg = await getClient().messages.create({
       model: 'frequent',

@@ -79,68 +79,43 @@ router.post('/substitute', auth, requirePremium('Exercise substitutions'), async
   }
 });
 
-// POST /coach/adjust-today — recovery-informed plan adjustment (AI-limited for free users)
+// POST /coach/adjust-today — advice only. Safety takes precedence over passive readiness.
+const { requestPlanningDate } = require('../lib/requestPlanningDate');
+const { addDays } = require('../lib/recentRunLoad');
+const { readAdjustmentSafety, heldAdjustment } = require('../lib/adjustTodaySafety');
+
 router.post('/adjust-today', auth, checkAiLimit('adjust_today'), async (req, res) => {
   try {
-    // Readiness score from injury logs (mirrors /api/pt/readiness logic)
-    let readinessScore = null;
-    const logs = await dbAll(
-      'SELECT date, pain_level FROM injury_logs WHERE user_id=? ORDER BY date DESC',
-      [req.user.id]
-    ).catch(() => []);
-
-    if (logs.length > 0) {
-      const latestDate = logs[0]?.date || null;
-      const daysSinceInjury = latestDate
-        ? Math.max(0, Math.floor((Date.now() - new Date(latestDate).getTime()) / 86400000))
-        : 0;
-      const last7 = logs.slice(0, 7);
-      const last3 = logs.slice(0, 3);
-      const avgPain7 = last7.reduce((s, r) => s + Number(r.pain_level || 0), 0) / last7.length;
-      const avgPain3 = last3.reduce((s, r) => s + Number(r.pain_level || 0), 0) / last3.length;
-      const daysScore = Math.min(daysSinceInjury * 2.2, 40);
-      const painScore = Math.max(60 - avgPain7 * 7, 0);
-      const trendBonus = avgPain3 <= avgPain7 ? 5 : -5;
-      readinessScore = Math.max(0, Math.min(100, Math.round(daysScore + painScore + trendBonus)));
-    }
-
-    const healthRow = await dbGet('SELECT * FROM health_sync WHERE user_id=?', [req.user.id]).catch(() => null);
+    const userId = req.user.id;
+    const planningDateLocal = requestPlanningDate(req, { bodyKeys: [], queryKeys: [] });
+    const start = addDays(planningDateLocal, -6);
+    const [initial, healthRow] = await Promise.all([
+      readAdjustmentSafety(userId, start, planningDateLocal),
+      dbGet('SELECT * FROM health_sync WHERE user_id=?', [userId]),
+    ]);
     const healthSignals = buildHealthSignals(healthRow || {});
-    if (healthSignals.available && healthSignals.readinessScore !== null && healthSignals.readinessScore !== undefined) {
-      // Passive readiness is already an absolute score; scoreDelta is only an offset from 70.
-      readinessScore = healthSignals.readinessScore;
-    }
+    if (initial.hold) return res.json(heldAdjustment(initial, healthSignals));
 
-    // Active injury (injury_logs table, cleared=0 means active)
-    const activeInjury = await dbGet(
-      'SELECT * FROM injury_logs WHERE user_id=? AND cleared=0 ORDER BY date DESC LIMIT 1',
-      [req.user.id]
-    ).catch(() => null);
-
-    // Recent training load (last 7 days)
-    const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
-    const recentRuns = await dbAll(
-      `SELECT date, distance_miles, duration_seconds, type FROM runs WHERE user_id=? AND date>=? AND ${runActivitySql()} ORDER BY date DESC`,
-      [req.user.id, sevenDaysAgo]
-    ).catch((err) => {
-      console.error('[coach/recovery] recent run lookup failed:', err.message);
-      return [];
-    });
+    const readinessScore = healthSignals.available ? healthSignals.readinessScore : null;
     const recentLifts = await dbAll(
-      'SELECT date, muscle_groups, intensity FROM lifts WHERE user_id=? AND date>=? ORDER BY date DESC',
-      [req.user.id, sevenDaysAgo]
-    ).catch(() => []);
-
-    // User profile
-    const profile = await dbGet('SELECT * FROM users WHERE id=?', [req.user.id]);
-
+      'SELECT date, muscle_groups, intensity FROM lifts WHERE user_id=? AND date>=? AND date<=? ORDER BY date DESC, id',
+      [userId, start, planningDateLocal]
+    );
     const result = await generateRecoveryAdjustment({
       readinessScore,
-      activeInjury,
-      recentLoad: { runs: recentRuns, lifts: recentLifts },
-      profile,
-      userId: req.user.id,
+      recentLoad: { runs: initial.runs, lifts: recentLifts },
+      profile: { goal_type: initial.goal },
+      userId,
+      planningDateLocal,
+      safetyKey: initial.safetyKey,
     });
+
+    // Recheck even on a cache hit. No transaction spans inference.
+    const current = await readAdjustmentSafety(userId, start, planningDateLocal);
+    if (current.hold) return res.json(heldAdjustment(current, healthSignals));
+    if (current.safetyKey !== initial.safetyKey) {
+      return res.status(409).json({ error: 'Recovery information changed. Please try again.' });
+    }
 
     if (!result) {
       return res.status(500).json({ error: 'Failed to generate adjustment' });
@@ -157,9 +132,9 @@ router.post('/adjust-today', auth, checkAiLimit('adjust_today'), async (req, res
       health_summary: healthSignals.available ? healthSignals.summary : null,
       health_signals: healthSignals,
     });
-  } catch (err) {
-    console.error('Adjust-today route error:', err.message);
-    res.status(500).json({ error: 'Plan adjustment failed' });
+  } catch {
+    console.error('Adjust-today recovery information unavailable');
+    res.status(503).json({ error: 'Unable to verify recovery information.' });
   }
 });
 

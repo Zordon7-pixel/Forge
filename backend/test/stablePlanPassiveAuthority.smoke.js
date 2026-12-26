@@ -344,8 +344,9 @@ async function bodyAndCoachUsePassiveDataOnly() {
     async dbGet(sql, params = []) {
       reads.push({ sql, params });
       assert.equal(params.includes(ownerId), true, 'body/coach reads remain owner-scoped');
+      if (/^SELECT life_flags FROM daily_checkins WHERE user_id=\? AND checkin_date=\?$/.test(sql)) return null;
       if (/daily_checkins/i.test(sql)) throw new Error('subjective check-ins are unavailable to body/coach');
-      if (/FROM users/.test(sql)) return { id: ownerId, goal_type: 'hybrid fitness' };
+      if (/FROM users/.test(sql)) return { id: ownerId, goal_type: 'hybrid fitness', injury_mode: 0, injury_notes: null };
       if (/COUNT\(\*\).*workout_sessions/i.test(sql)) return { count: 0 };
       if (/SUM\(distance_miles\)/i.test(sql)) return { miles: 0 };
       return null;
