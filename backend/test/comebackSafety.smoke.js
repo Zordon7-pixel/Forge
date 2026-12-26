@@ -2,8 +2,9 @@
 // In-process Express dispatch. No sockets, database, credentials or fixture files.
 const assert = require('node:assert/strict');
 
+process.env.TZ = 'UTC'; // Keep the server date independent of the host running this smoke.
 const owner = 'synthetic-comeback-athlete';
-const instant = Date.parse('2026-08-03T12:00:00Z'); // Monday
+let instant = Date.parse('2026-08-03T12:00:00Z'); // Monday
 const RealDate = Date;
 global.Date = class extends RealDate {
   constructor(...args) { super(...(args.length ? args : [instant])); }
@@ -57,12 +58,16 @@ replaceModule('../src/db', {
         if (/FROM health_sync WHERE user_id=\?/.test(sql)) {
           return fixture.stale ? { synced_at: '2026-07-29T12:00:00Z' } : null;
         }
-        if (/FROM daily_checkins/.test(sql)) return fixture.checkin || null;
+        if (/FROM daily_checkins/.test(sql)) {
+          fixture.checkinDates.push(params[1]);
+          return params[1] === fixture.checkinDate ? fixture.checkin || null : null;
+        }
         throw new Error('Unexpected read');
       },
       async all(sql, params) {
         fixture.owners.push(params[0]);
         if (/FROM runs/.test(sql)) {
+          if (/date>=\?/.test(sql)) fixture.runWindows.push(params.slice(1));
           if (fixture.noRuns) return [];
           const factor = fixture.fourDays ? 2 : fixture.sparse ? 0.5 : 1;
           return history.map(row => ({ ...row, health_source: fixture.stale ? 'garmin' : null,
@@ -112,9 +117,11 @@ ai._test.setClient({ messages: { async create({ messages }) {
 } } });
 
 async function request(options = {}) {
-  fixture = { calls: 0, owners: [], injuryReads: 0, safety: [], concurrent: [], ...options };
+  fixture = { calls: 0, owners: [], injuryReads: 0, safety: [], concurrent: [],
+    checkinDate: '2026-08-03', checkinDates: [], runWindows: [], ...options };
   const response = await new Promise((resolve, reject) => {
     const req = { method: 'POST', url: '/comeback-plan', authenticated: !options.anonymous,
+      headers: { 'x-forged-local-date': options.localDate }, query: options.query,
       body: { ...body, ...options.fields } };
     const res = {
       statusCode: 200,
@@ -245,7 +252,42 @@ async function main() {
     await rejected(options);
     assert.equal(fixture.calls, 0);
   }
-  console.log('Comeback route, first_run readiness, normal plan gates, dose, structure, evidence and injury checks passed');
+
+  // Tuesday on the server, still Monday on the phone. Even plausible body
+  // and query dates must not displace the phone's check-in.
+  instant = Date.parse('2026-08-04T01:00:00Z');
+  const localDate = '2026-08-03';
+  const serverDate = '2026-08-04';
+  const rollover = { localDate, checkinDate: localDate, fields: { planning_date_local: serverDate, date: serverDate },
+    query: { date: serverDate }, checkin: { life_flags: '[]' } };
+  for (const flag of ['injured', 'sick']) {
+    await rejected({ ...rollover, checkin: { life_flags: JSON.stringify([flag]) } });
+    assert.deepEqual(fixture.checkinDates, [localDate]);
+    assert.equal(fixture.calls, 0);
+  }
+
+  const clear = await request(rollover);
+  assert.equal(clear.status, 200);
+  assert.equal(fixture.calls, 1);
+  assert.equal(fixture.injuryReads, 2);
+  assert.deepEqual(fixture.checkinDates, [localDate, localDate]);
+  assert.deepEqual(fixture.runWindows, [['2026-06-08', localDate], ['2026-06-08', localDate]]);
+  const mapped = fixture.concurrent.at(-1);
+  assert.equal(mapped.context.todayISO, localDate);
+  assert.equal(mapped.context.target.startDate, localDate);
+  assert.equal(mapped.plan.weeks[0].startDate, localDate);
+
+  await rejected({ ...rollover, change: () => { fixture.checkin = { life_flags: '["injured"]' }; } });
+  assert.equal(fixture.calls, 1);
+  assert.equal(fixture.injuryReads, 2);
+  assert.deepEqual(fixture.checkinDates, [localDate, localDate]);
+
+  for (const header of [undefined, 'invalid', '2026-08-02']) {
+    await rejected({ localDate: header, checkinDate: serverDate, checkin: { life_flags: '["sick"]' } });
+    assert.deepEqual(fixture.checkinDates, [serverDate]);
+    assert.equal(fixture.calls, 0);
+  }
+  console.log('Comeback route, first_run readiness, normal plan gates, dose, structure, evidence, local date and injury checks passed');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

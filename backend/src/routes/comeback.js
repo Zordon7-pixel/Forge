@@ -10,6 +10,7 @@ const { deriveScopedRecoveryState } = require('../lib/goalBackwardRecoveryMateri
 const { buildGoalBackwardWorkloadEvidence } = require('../lib/goalBackwardLoad');
 const { validateGoalBackwardCandidate, validatePresentationFloor } = require('../lib/goalBackwardValidators');
 const { deriveAction } = require('../lib/checkinOverride');
+const { requestPlanningDate } = require('../lib/requestPlanningDate');
 // These are the actual /plans/generate functions. The router currently exposes
 // them only on _test, as for its other in-process consumers.
 const { buildConcurrentContext, goalBackwardTrainingAge } = require('./plans')._test;
@@ -22,9 +23,8 @@ const FAILURE = { error: 'Failed to generate comeback plan' };
 
 // buildConcurrentContext normally tolerates a failed optional lookup. Record
 // failures before its catches run so an unread injury log can never mean clear.
-async function readContext(userId) {
+async function readContext(userId, todayISO) {
   return withUserMutation(userId, async tx => {
-    const todayISO = new Date().toISOString().slice(0, 10);
     const profile = await tx.get(
       `SELECT id, age, weekly_miles_current, run_days_per_week, preferred_workout_days,
               run_eligible_weekdays, injury_notes, comeback_mode
@@ -255,7 +255,8 @@ router.post('/comeback-plan', auth, async (req, res) => {
       currentFitness: parsedFitness,
     };
 
-    const initial = comebackBlock(await readContext(req.user.id));
+    const planningDateLocal = requestPlanningDate(req, { bodyKeys: [], queryKeys: [] });
+    const initial = comebackBlock(await readContext(req.user.id, planningDateLocal));
     if (!initial) return res.status(502).json(FAILURE);
     const draft = await generateComebackDraft(sanitizedPayload, initial.weeks);
     if (!Array.isArray(draft?.weeks) || draft.weeks.length < 4 || draft.weeks.length > 8) {
@@ -263,7 +264,7 @@ router.post('/comeback-plan', auth, async (req, res) => {
     }
     // Never hold a transaction over inference. Reacquire safety and load before
     // validating the actual selections, including injuries recorded meanwhile.
-    const current = comebackBlock(await readContext(req.user.id));
+    const current = comebackBlock(await readContext(req.user.id, planningDateLocal));
     if (current?.context.todayISO !== initial.context.todayISO) return res.status(502).json(FAILURE);
     const plan = validatedComeback(draft, current);
     return plan ? res.json(plan) : res.status(502).json(FAILURE);
