@@ -26,7 +26,7 @@ api.defaults.adapter = 'http'
 const waitFor = path => new Promise(resolve => arrivals.set(path, resolve))
 const unauthorized = path => { held.get(path).writeHead(401, { 'Content-Type': 'application/json' }); held.get(path).end('{}') }
 try {
-  assert.equal(axios.VERSION, '1.20.0')
+  assert.equal(axios.VERSION, '1.21.0')
   token.setToken('synthetic-a')
   const result = await api.post('/save', { zero: 0 }, { forgeAuthSession: token.getAuthSession() })
   assert.deepEqual(result.data.body, { zero: 0 }); assert.equal(hasPendingApiMutation(), false)

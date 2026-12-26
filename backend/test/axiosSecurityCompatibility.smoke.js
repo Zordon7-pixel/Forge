@@ -3,9 +3,9 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const axios = require('axios');
 async function main() {
-  assert.equal(axios.VERSION, '1.20.0');
+  assert.equal(axios.VERSION, '1.21.0');
   const manifest = require('../package.json'), lock = require('../package-lock.json');
-  assert.equal(manifest.dependencies.axios, '1.20.0');
+  assert.equal(manifest.dependencies.axios, '1.21.0');
   assert.equal(manifest.dependencies['garmin-connect'], undefined);
   assert.equal(lock.packages[''].dependencies['garmin-connect'], undefined);
   assert.equal(lock.packages['node_modules/garmin-connect'], undefined);
@@ -34,7 +34,7 @@ async function main() {
     const rejected = assert.rejects(client.get('/hang', { signal: controller.signal }), e => axios.isCancel(e) && e.code === 'ERR_CANCELED');
     await arrived; controller.abort(); await rejected;
     await assert.rejects(client.get('/hang', { timeout: 25 }), e => axios.isAxiosError(e) && e.code === 'ECONNABORTED');
-    console.log('Axios 1.20.0 PASS: loopback auth/query/detail/401/cancel/timeout; retired dependency absent');
+    console.log('Axios 1.21.0 PASS: loopback auth/query/detail/401/cancel/timeout; retired dependency absent');
   } finally { server.closeAllConnections(); if (server.listening) await new Promise(resolve => server.close(resolve)); }
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });
