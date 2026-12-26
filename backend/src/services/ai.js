@@ -724,7 +724,8 @@ Write 1-2 sentences. Pick the most meaningful pattern in the data — something 
   }
 }
 
-async function generateComebackPlan({ injuryType, weeksOut, ptMilestone, targetRace, targetWeeks, currentFitness }) {
+// Untrusted selections only. The comeback route owns evidence, validation and copy.
+async function generateComebackDraft({ injuryType, weeksOut, ptMilestone, targetRace, targetWeeks, currentFitness }, choices) {
   try {
     const safeInjuryType = sanitize(injuryType, 100);
     const safeWeeksOut = Number(weeksOut) || 0;
@@ -747,38 +748,11 @@ Athlete context:
 - Current fitness: ${safeCurrentFitness}
 ${raceContext}
 
-Return ONLY valid JSON in this exact schema and key order:
-{
-  "plan_title": "string",
-  "summary": "string",
-  "weeks": [
-    {
-      "week": 1,
-      "theme": "string",
-      "runs": [
-        {
-          "day": "Mon",
-          "type": "walk-run|easy|recovery|cross_train|rest",
-          "duration_min": 20,
-          "notes": "string"
-        }
-      ],
-      "weekly_mileage_target": 8,
-      "milestone_check": "string",
-      "warning": "string or null"
-    }
-  ],
-  "general_warnings": ["string"],
-  "return_to_full_training_estimate": "string"
-}
-
-Rules:
-- Provide 4 to 8 weeks depending on risk and current fitness; be conservative.
-- Keep progression gradual (around 10% max weekly mileage increase unless warning indicates hold/reduce).
-- Include at least 4 entries in runs per week, allowing rest or cross_train entries.
-- Make warnings specific and safety-focused; use null when no special warning for a week.
-- Reference the PT milestone and injury type in progression logic.
-- No markdown, no explanations, JSON only.`;
+Select the first 4 to 8 consecutive weeks. Choose one offered type and its exact duration_min for each day. Prefer recovery when uncertain.
+Use the supplied week numbers, days and weekly_mileage_target unchanged. Do not add advice or fields.
+Return only {"weeks":[{"week":1,"weekly_mileage_target":number,"runs":[{"day":"Mon","type":"rest","duration_min":0}, ...]}, ...]}.
+Available choices by day (type to minutes):
+${JSON.stringify(choices)}`;
 
     const res = await getClient().messages.create({
       model: 'frequent',
@@ -786,11 +760,10 @@ Rules:
       messages: [{ role: 'user', content: prompt }],
     });
 
-    const text = res.content?.[0]?.text?.trim() || '{}';
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    return jsonMatch ? JSON.parse(jsonMatch[0]) : null;
-  } catch (e) {
-    console.error('generateComebackPlan error:', e.message);
+    if (!Array.isArray(res.content) || res.content.length !== 1 || typeof res.content[0]?.text !== 'string') return null;
+    return JSON.parse(res.content[0].text);
+  } catch {
+    console.error('Comeback draft unavailable');
     return null;
   }
 }
@@ -986,7 +959,7 @@ module.exports = {
   generateLoadWarning,
   generateRaceAdjustment,
   generateWeeklyInsight,
-  generateComebackPlan,
+  generateComebackDraft,
   generateExerciseSubstitutions,
   generateRecoveryAdjustment,
   generatePostSessionInsight,
