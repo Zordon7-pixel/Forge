@@ -2404,6 +2404,7 @@ test('an existing HYROX event can correct its division and review a combined can
 
   await page.getByLabel('Optional secondary running race').selectOption(army.id)
   await page.getByRole('button', { name: 'Preview combined HYROX plan', exact: true }).click()
+  await expect.poll(() => hyroxPatch).not.toBeNull()
 
   await expect(page.getByText('Doubles Men', { exact: true })).toBeVisible()
   await expect(page.getByText(hyroxEventDate, { exact: true })).toBeVisible()
