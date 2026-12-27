@@ -3,17 +3,15 @@ const { isDeepStrictEqual } = require('node:util');
 const { v4: uuidv4 } = require('uuid');
 const { dbGet, dbAll, dbRun } = require('../db');
 const auth = require('../middleware/auth');
-const { generateRunBrief, generateLiftPlan, generateWorkoutRecommendation, generateSessionFeedback, generateBodyPartWorkout, generatePostSessionInsight, sanitize } = require('../services/ai');
+const { generateRunBrief, generateLiftPlan, generateWorkoutRecommendation, generateSessionFeedback, generateBodyPartWorkout, generatePostSessionInsight } = require('../services/ai');
 const { requestImagesForWorkoutItems } = require('../lib/exerciseImageRequests');
 const { isRunActivity, runActivitySql } = require('../lib/runActivity');
-const { readLiftSafety, liftRequest } = require('../lib/liftPlanSafety');
+const { readLiftSafety, resolveLiftAssignment, liftRequest } = require('../lib/liftPlanSafety');
 const dailyExecution = require('../lib/dailyExecution');
 const planSchema = require('../lib/planSchema');
-const { resolveActivePlanForDate } = require('../lib/planAssignmentLifecycle');
 const { isPlanningDateAllowed, requestPlanningDate } = require('../lib/requestPlanningDate');
 const {
   buildCompletedWorkoutHistory,
-  selectDistinctRecommendation,
   workoutsWithinRecoveryWindow,
 } = require('../lib/workoutRecommendationHistory');
 
@@ -22,24 +20,6 @@ const PASSIVE_RUN_COACHING_COLUMNS = `id, date, type, distance_miles, duration_s
   cadence_spm, cadence_avg, elevation_gain, elevation_loss, pace_avg,
   watch_mode, watch_activity_type, watch_normalized_type, health_source,
   workout_metrics_json, plan_session_id, planned_session_json, created_at`;
-
-const FALLBACK_ACCESSORIES = {
-  chest: ['Incline Dumbbell Press', 'Push-Up'],
-  back: ['Chest-Supported Row', 'Lat Pulldown'],
-  legs: ['Rear-Foot-Elevated Split Squat', 'Romanian Deadlift'],
-  shoulders: ['Half-Kneeling Landmine Press', 'Cable Face Pull'],
-  arms: ['Close-Grip Bench Press', 'Hammer Curl'],
-  core: ['Pallof Press', 'Dead Bug'],
-  full: ['Rear-Foot-Elevated Split Squat', 'Single-Leg Romanian Deadlift'],
-};
-
-function normalizeGuidance(items, fallback) {
-  const normalized = (Array.isArray(items) ? items : [])
-    .map((item) => sanitize(typeof item === 'string' ? item : item?.name, 100))
-    .filter(Boolean)
-    .slice(0, 6);
-  return normalized.length ? normalized : fallback;
-}
 
 function sanitizeSemanticTitle(value, maxLength = 240) {
   const normalized = String(value || '').replace(/[\r\n]+/g, ' ').trim();
@@ -56,97 +36,38 @@ function sanitizeSemanticTitle(value, maxLength = 240) {
   return shortened ? `${shortened}…` : '…';
 }
 
-function normalizeStrengthRecommendation(value) {
-  if (!value || typeof value !== 'object') return null;
-  const main = (Array.isArray(value.main) ? value.main : [])
-    .map((exercise) => {
-      if (!exercise || typeof exercise !== 'object') return null;
-      const name = sanitize(exercise.name, 80);
-      if (!name) return null;
-      const parsedSets = Number(exercise.sets);
-      return {
-        name,
-        sets: Number.isFinite(parsedSets) ? Math.max(1, Math.min(8, Math.round(parsedSets))) : 3,
-        reps: sanitize(exercise.reps, 20) || '6-8',
-        rest: sanitize(exercise.rest, 20) || '90s',
-        focus: sanitize(exercise.focus, 30) || 'Strength',
-        cue: sanitize(exercise.cue, 140) || 'Use controlled form and stop the set before technique breaks down.',
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 6);
-
-  if (main.length < 4) return null;
-
+// Only a validated catalog plan reaches this adapter. No generated free text,
+// alternative routines or internal selection metadata belong in LogLift.
+function normalizeStrengthRecommendation(selectedRecommendation) {
+  const { workoutName, exercises } = selectedRecommendation;
   return {
-    workoutName: sanitizeSemanticTitle(value.workoutName) || 'Hybrid Strength and Speed',
-    target: sanitizeSemanticTitle(value.target) || 'Full Body',
-    warmup: normalizeGuidance(value.warmup, ['Easy movement x 3 min', 'Dynamic leg swings x 8/side', 'Bodyweight squat x 10']),
-    main,
-    recovery: normalizeGuidance(value.recovery, ['Easy walk x 3 min', 'Hip flexor stretch x 45s/side']),
-    explanation: sanitize(value.explanation, 400),
-    restExplanation: sanitize(value.restExplanation, 240),
+    workoutName: sanitizeSemanticTitle(workoutName),
+    target: exercises.some(item => item.focus === 'Lower body') ? 'Full Body' : 'Upper Body and Core',
+    main: exercises,
+    warmup: [],
+    recovery: [],
+    explanation: '',
+    restExplanation: '',
   };
-}
-
-function normalizeStrengthRecommendationCandidates(value) {
-  const rawCandidates = [value, ...(Array.isArray(value?.alternatives) ? value.alternatives : [])];
-  const seen = new Set();
-  return rawCandidates.map(normalizeStrengthRecommendation).filter((candidate) => {
-    if (!candidate) return false;
-    const fingerprint = candidate.main.map((item) => String(item.name || '').trim().toLowerCase()).sort().join('|');
-    if (!fingerprint || seen.has(fingerprint)) return false;
-    seen.add(fingerprint);
-    return true;
-  }).slice(0, 3);
-}
-
-function fallbackStrengthRecommendation({ bodyPart = 'full', exercise = '' } = {}) {
-  const normalizedPart = sanitize(bodyPart, 30).toLowerCase();
-  const accessories = FALLBACK_ACCESSORIES[normalizedPart] || FALLBACK_ACCESSORIES.full;
-  const anchor = sanitize(exercise, 80) || 'Trap Bar Deadlift';
-  return {
-    workoutName: 'Hybrid Strength and Speed',
-    target: normalizedPart === 'full' ? 'Full Body' : sanitize(bodyPart, 50),
-    warmup: ['Easy movement x 3 min', 'Dynamic leg swings x 8/side', 'Pogo hops x 20'],
-    main: [
-      { name: anchor, sets: 4, reps: '4-6', rest: '2-3 min', focus: 'Strength', cue: 'Move each rep with control and stop before form slows.' },
-      { name: accessories[0], sets: 3, reps: '6/side', rest: '90s', focus: 'Single-leg strength', cue: 'Keep the working knee tracking over the middle toes.' },
-      { name: accessories[1], sets: 3, reps: '8', rest: '75s', focus: 'Force production', cue: 'Brace first, then drive through the full range.' },
-      { name: 'Low Box Jump', sets: 4, reps: '3', rest: '90s', focus: 'Power', cue: 'Use a low box, land quietly, and reset before every rep.' },
-      { name: 'Standing Calf Raise', sets: 3, reps: '10', rest: '60s', focus: 'Ankle stiffness', cue: 'Pause at the top and lower under control.' },
-      { name: 'Pallof Press', sets: 3, reps: '10/side', rest: '45s', focus: 'Trunk stability', cue: 'Keep ribs stacked and resist rotation.' },
-    ],
-    recovery: ['Easy walk x 3 min', 'Hip flexor stretch x 45s/side'],
-    explanation: 'This session develops usable strength and force production while covering the single-leg, calf, and trunk qualities that support faster running.',
-    restExplanation: 'Take the full rest on strength and power work so every set stays crisp; shorten rest only on the final accessories.',
-  };
-}
-
-function parseStoredPlan(row) {
-  const raw = row?.plan_data ?? row?.plan_json;
-  if (!raw) return null;
-  if (typeof raw === 'object') return raw;
-  try {
-    return JSON.parse(raw);
-  } catch (err) {
-    console.error('[ai/workout-recommendation] invalid active plan JSON:', err.message);
-    return null;
-  }
 }
 
 async function loadTodayTraining(userId, dateISO) {
-  try {
-    const active = await resolveActivePlanForDate(userId, dbGet, { planningDateLocal: dateISO });
-    const storedPlan = parseStoredPlan(active?.row);
-    const plan = storedPlan ? planSchema.visiblePlanForAssignment(storedPlan, active.row) : null;
-    if (!plan) return null;
-    const resolved = dailyExecution.resolvePlanDayForDate({ plan, dateISO });
-    return dailyExecution.trainingContextFromResolvedDay(resolved, dateISO);
-  } catch (err) {
-    console.error('[ai/workout-recommendation] scheduled training lookup failed:', err.message);
-    return null;
-  }
+  const active = await resolveLiftAssignment(userId, dateISO);
+  const row = active?.row;
+  if (!row?.id || row.user_id !== userId) throw new Error('Missing training assignment');
+  const raw = row.plan_data ?? row.plan_json;
+  const stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const plan = planSchema.visiblePlanForAssignment(stored, row);
+  const resolved = dailyExecution.resolvePlanDayForDate({ plan, dateISO });
+  const todayTraining = dailyExecution.trainingContextFromResolvedDay(resolved, dateISO);
+  if (!todayTraining) throw new Error('Missing scheduled training');
+  return {
+    date: dateISO,
+    availableEquipment: todayTraining.availableEquipment,
+    todayRun: todayTraining?.run || null,
+    lift: todayTraining.lift,
+    orderGuidance: todayTraining.orderGuidance,
+  };
 }
 
 router.post('/session-feedback', auth, async (req, res) => {
@@ -407,8 +328,14 @@ router.post('/lift-plan', auth, async (req, res) => {
       return res.status(409).json({ error: 'Lift safety information changed. Please try again.' });
     }
     if (!plan) return res.status(422).json({ error: 'Could not verify a supported lift plan.' });
-    await requestImagesForWorkoutItems({ userId, items: plan.exercises, source: 'ai_lift_plan' });
     res.json({ plan });
+    // As on POST /workout, image registration must not delay delivery after
+    // the final safety read or replace an already verified response.
+    try {
+      await requestImagesForWorkoutItems({ userId, items: plan.exercises, source: 'ai_lift_plan' });
+    } catch {
+      console.error('[ai/lift-plan] image request failed');
+    }
   } catch {
     console.error('[ai/lift-plan] lift safety or training data unavailable');
     res.status(503).json({ error: 'Unable to verify lift plan safety.' });
@@ -416,15 +343,22 @@ router.post('/lift-plan', auth, async (req, res) => {
 });
 
 router.get('/workout-recommendation', auth, async (req, res) => {
+  res.set?.('Cache-Control', 'private, no-store');
   try {
     const userId = req.user.id;
     if (req.query?.date !== undefined && !isPlanningDateAllowed(req.query.date)) {
       return res.status(400).json({ error: 'Invalid date' });
     }
-    const dateISO = requestPlanningDate(req, { bodyKeys: [], queryKeys: ['date'] });
+    // Keep the query boundary for older clients, but only the local-date
+    // header (or server today) can select the safety and training day.
+    const dateISO = requestPlanningDate(req, { bodyKeys: [], queryKeys: [] });
+    const safety = await readLiftSafety(userId, dateISO);
+    if (!safety) {
+      return res.status(409).json({ error: 'Current injury or equipment information does not support a workout.' });
+    }
     const [profile, recentRuns, recentSessions, recentSets, todayTraining] = await Promise.all([
-      dbGet('SELECT * FROM users WHERE id=?', [userId]),
-      dbAll(`SELECT ${PASSIVE_RUN_COACHING_COLUMNS} FROM runs WHERE user_id=? AND ${runActivitySql()} ORDER BY date DESC, created_at DESC LIMIT 10`, [userId]),
+      dbGet('SELECT id, goal_type FROM users WHERE id=?', [userId]),
+      dbAll(`SELECT ${PASSIVE_RUN_COACHING_COLUMNS} FROM runs WHERE user_id=? AND date<=? AND ${runActivitySql()} ORDER BY date DESC, created_at DESC LIMIT 10`, [userId, dateISO]),
       dbAll(
         'SELECT id, started_at, ended_at, muscle_groups, total_seconds FROM workout_sessions WHERE user_id=? AND ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 8',
         [userId]
@@ -440,37 +374,35 @@ router.get('/workout-recommendation', auth, async (req, res) => {
       ),
       loadTodayTraining(userId, dateISO),
     ]);
+    if (profile?.id !== userId || ![recentRuns, recentSessions, recentSets].every(Array.isArray)) {
+      throw new Error('Missing workout history');
+    }
     const recentCompletedWorkouts = workoutsWithinRecoveryWindow(
       buildCompletedWorkoutHistory(recentSessions, recentSets)
     );
 
-    const generated = await generateWorkoutRecommendation({
-      profile,
-      recentRuns,
-      recentWorkouts: recentCompletedWorkouts,
+    const selectedRecommendation = await generateWorkoutRecommendation({
+      userId, safety, profile, recentRuns, recentWorkouts: recentCompletedWorkouts,
       todayTraining,
-      userId,
     });
-    const personalizedCandidates = normalizeStrengthRecommendationCandidates(generated);
-    const normalized = personalizedCandidates[0] || fallbackStrengthRecommendation();
-    const selectedRecommendation = selectDistinctRecommendation({
-      recommendation: normalized,
-      recommendations: personalizedCandidates,
-      recentCompletedWorkouts,
-      todayRun: todayTraining?.run || null,
-      availableEquipment: todayTraining?.availableEquipment || null,
-    });
-    // Normalize once more after internal repeat selection so helper-only fields
-    // such as muscleGroups/runCompatible never become response API fields.
-    const recommendation = normalizeStrengthRecommendation(selectedRecommendation) || normalized;
-    await requestImagesForWorkoutItems({ userId, items: recommendation.main, source: 'ai_workout_recommendation' });
-    await requestImagesForWorkoutItems({ userId, items: recommendation.warmup, source: 'ai_workout_recommendation' });
-    await requestImagesForWorkoutItems({ userId, items: recommendation.recovery, source: 'ai_workout_recommendation' });
 
-    res.json({ recommendation });
-  } catch (err) {
-    console.error('Error generating workout recommendation:', err.message);
-    res.status(500).json({ error: 'Failed to generate workout recommendation' });
+    // A cache hit and an invalid selection both require a fresh safety read.
+    // Leave no asynchronous work between the final check and delivery.
+    const [currentTraining, current] = await Promise.all([
+      loadTodayTraining(userId, dateISO),
+      readLiftSafety(userId, dateISO),
+    ]);
+    if (!current) {
+      return res.status(409).json({ error: 'Current injury or equipment information does not support a workout.' });
+    }
+    if (!selectedRecommendation || !isDeepStrictEqual(current, safety)
+      || !isDeepStrictEqual(currentTraining, todayTraining)) {
+      return res.status(422).json({ error: 'Could not verify a supported workout recommendation.' });
+    }
+    res.json({ recommendation: normalizeStrengthRecommendation(selectedRecommendation) });
+  } catch {
+    console.error('[ai/workout-recommendation] safety or training data unavailable');
+    res.status(503).json({ error: 'Unable to verify workout recommendation safety.' });
   }
 });
 

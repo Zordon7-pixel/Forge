@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, useLocation } from 'react-router'
 import { Accessibility, ChevronRight, Flame, History } from 'lucide-react'
 import api from '../lib/api'
@@ -153,16 +153,42 @@ export default function LogLift() {
 
   const selectedMuscleGroup = selected[0] || ''
 
+  // Invalidate earlier responses as well as displayed plans. A rejected
+  // regeneration must not leave an older Start or Send to Watch action.
+  const aiRequests = useRef({})
+  const clearManualWorkout = () => {
+    delete aiRequests.current.manual
+    setManualAiPlan(null)
+    setManualAiError('')
+    setManualAiLoading(false)
+  }
+
+  const discardUnsafePlans = (err) => {
+    if (![409, 422, 503].includes(err?.response?.status)) return
+    aiRequests.current = {}
+    clearManualWorkout()
+    setLiftPlan(null)
+    setAiRecommendation(null)
+    setAiLoading(false)
+  }
+
   useEffect(() => {
+    const request = Symbol()
+    aiRequests.current.recommendation = request
     setAiLoading(true)
     setAiError(null)
     api.get('/ai/workout-recommendation', { params: { date: localDateISO() } }).then((r) => {
+      if (aiRequests.current.recommendation !== request) return
       setAiRecommendation(r.data?.recommendation || null)
+      setAiLoading(false)
     }).catch((err) => {
-      console.error('Failed to fetch AI recommendation:', err)
-      setAiError('Could not generate recommendation')
+      if (aiRequests.current.recommendation !== request) return
+      discardUnsafePlans(err)
+      setAiError(err?.response?.data?.error || 'Could not generate recommendation')
       setAiRecommendation(null)
-    }).finally(() => setAiLoading(false))
+      setAiLoading(false)
+    })
+    return () => { aiRequests.current = {} }
   }, [])
 
   // H5: source today's lift from the canonical calendar execution. When a
@@ -190,15 +216,17 @@ export default function LogLift() {
 
 
 
-  const toggle = (key) => setSelected(prev => {
-    const next = prev.includes(key) ? prev.filter(x => x !== key) : [...prev, key]
-    const nextPrimary = next[0] || ''
-    if (selectedExercise && selectedExercise.muscle_group !== nextPrimary) {
+  const toggle = (key) => {
+    const next = selected.includes(key) ? selected.filter(x => x !== key) : [...selected, key]
+    if (selectedMuscleGroup !== (next[0] || '')) {
+      clearManualWorkout()
+      delete aiRequests.current.plan
+      setLiftPlan(null)
       setSelectedExercise(null)
       setExerciseInput('')
     }
-    return next
-  })
+    setSelected(next)
+  }
 
   const beginAI = async () => {
     setLoading(true)
@@ -312,15 +340,19 @@ export default function LogLift() {
 
   const generateManualWorkout = async () => {
     if (!selectedMuscleGroup || !selectedExercise?.name) return
+    clearManualWorkout()
+    const request = Symbol()
+    aiRequests.current.manual = request
     setManualAiLoading(true)
-    setManualAiError('')
     try {
       const r = await api.post('/ai/workout', { bodyPart: selectedMuscleGroup, exercise: selectedExercise.name })
-      setManualAiPlan(r.data?.recommendation || null)
+      if (aiRequests.current.manual === request) setManualAiPlan(r.data?.recommendation || null)
     } catch (err) {
+      if (aiRequests.current.manual !== request) return
+      discardUnsafePlans(err)
       setManualAiError(err?.response?.data?.error || 'Could not generate AI workout')
     } finally {
-      setManualAiLoading(false)
+      if (aiRequests.current.manual === request) setManualAiLoading(false)
     }
   }
 
@@ -588,9 +620,16 @@ export default function LogLift() {
           <div className="flex flex-wrap gap-2">
             {['15','30','45','60','90+'].map((t) => (
               <button key={t} type="button" onClick={async () => {
+                const request = Symbol()
+                aiRequests.current.plan = request
                 setTimeAvailable(t)
-                const r = await api.post('/ai/lift-plan', { bodyPart: selectedMuscleGroup, timeAvailable: t }).catch(() => null)
-                setLiftPlan(r?.data?.plan || null)
+                setLiftPlan(null)
+                try {
+                  const r = await api.post('/ai/lift-plan', { bodyPart: selectedMuscleGroup, timeAvailable: t })
+                  if (aiRequests.current.plan === request) setLiftPlan(r.data?.plan || null)
+                } catch (err) {
+                  if (aiRequests.current.plan === request) discardUnsafePlans(err)
+                }
               }} className="rounded-full px-3 py-1 text-xs font-semibold" style={{ background: timeAvailable===t ? 'var(--accent)' : 'var(--bg-input)', color: timeAvailable===t ? '#000' : 'var(--text-muted)' }}>
                 {t} min
               </button>
@@ -600,7 +639,11 @@ export default function LogLift() {
             <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Exercise</p>
             <input
               value={exerciseInput}
-              onChange={(e) => { setExerciseInput(e.target.value); setSelectedExercise(e.target.value ? { name: e.target.value, muscle_group: selectedMuscleGroup } : null) }}
+              onChange={(e) => {
+                clearManualWorkout()
+                setExerciseInput(e.target.value)
+                setSelectedExercise(e.target.value ? { name: e.target.value, muscle_group: selectedMuscleGroup } : null)
+              }}
               placeholder="e.g. Incline Dumbbell Press"
               className="w-full mt-1 rounded-xl px-3 py-2"
               style={{ background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)' }}

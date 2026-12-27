@@ -50,6 +50,16 @@ function scheduledEquipment(row, userId, date) {
   return inventory(training.availableEquipment);
 }
 
+function resolveLiftAssignment(userId, planningDateLocal) {
+  const { dbGet } = require('../db');
+  return resolveActivePlanForDate(userId, async (sql, params) => {
+    const row = await dbGet(sql, params);
+    // Only a confirmed absent assignment may fall through to a legacy plan.
+    if (row !== null && !row?.id) throw new Error('Invalid plan evidence');
+    return row;
+  }, { planningDateLocal });
+}
+
 async function readLiftSafety(userId, planningDateLocal) {
   // Keep DB access out of pure service imports. Reuse the existing all-age
   // open-injury veto, local flags, cleared pain and post-run protection windows.
@@ -59,12 +69,7 @@ async function readLiftSafety(userId, planningDateLocal) {
     readAdjustmentSafety(userId, addDays(planningDateLocal, -6), planningDateLocal),
     dbGet(`SELECT id, comeback_mode, injury_description, injury_date, injury_limitations
            FROM users WHERE id=?`, [userId]),
-    resolveActivePlanForDate(userId, async (sql, params) => {
-      const row = await dbGet(sql, params);
-      // Only a confirmed absent assignment may fall through to a legacy plan.
-      if (row !== null && !row?.id) throw new Error('Invalid plan evidence');
-      return row;
-    }, { planningDateLocal }),
+    resolveLiftAssignment(userId, planningDateLocal),
   ]);
   if (safety.hold || !safety.safetyKey || profile?.id !== userId || profile.comeback_mode !== 0
     || [profile.injury_description, profile.injury_date, profile.injury_limitations]
@@ -186,4 +191,4 @@ function validateLiftSelection(selection, request, menu) {
   return { workoutName: `${titles[request.bodyPart]} Strength`, exercises, estimatedTime: `${Math.ceil(seconds / 60)} min` };
 }
 
-module.exports = { readLiftSafety, liftRequest, liftMenu, parseLiftSelection, validateLiftSelection };
+module.exports = { inventory, resolveLiftAssignment, readLiftSafety, liftRequest, liftMenu, parseLiftSelection, validateLiftSelection };

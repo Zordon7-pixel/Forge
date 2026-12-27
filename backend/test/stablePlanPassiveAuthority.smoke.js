@@ -725,8 +725,12 @@ async function coachingPromptsUsePassiveRunsOnly() {
       profile: { name: 'Athlete', goal_type: 'fitness' },
       recentRuns: [legacyRun],
       recentWorkouts: [],
-      todayTraining: null,
+      todayTraining: { date: todayISO(), availableEquipment: ['bodyweight'], todayRun: null, lift: null, orderGuidance: null },
       userId: 'passive-coaching-workout',
+      safety: {
+        userId: 'passive-coaching-workout', planningDateLocal: todayISO(),
+        safetyKey: 'b'.repeat(64), equipment: ['bodyweight'],
+      },
     });
     assert.equal(prompts.length, 3);
     for (const prompt of prompts) {
