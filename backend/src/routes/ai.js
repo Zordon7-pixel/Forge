@@ -5,6 +5,7 @@ const auth = require('../middleware/auth');
 const { generateRunBrief, generateLiftPlan, generateWorkoutRecommendation, generateSessionFeedback, generateBodyPartWorkout, generatePostSessionInsight, sanitize } = require('../services/ai');
 const { requestExerciseImageIfMissing, requestImagesForWorkoutItems } = require('../lib/exerciseImageRequests');
 const { isRunActivity, runActivitySql } = require('../lib/runActivity');
+const { readLiftSafety, liftRequest } = require('../lib/liftPlanSafety');
 const dailyExecution = require('../lib/dailyExecution');
 const planSchema = require('../lib/planSchema');
 const { resolveActivePlanForDate } = require('../lib/planAssignmentLifecycle');
@@ -377,28 +378,36 @@ router.get('/run-brief', auth, async (req, res) => {
 router.post('/lift-plan', auth, async (req, res) => {
   try {
     const { bodyPart, timeAvailable } = req.body || {};
-    const athleteId = req.user.id;
-    const [profile, recentSets, recentRuns] = await Promise.all([
-      dbGet('SELECT * FROM users WHERE id=?', [athleteId]),
-      dbAll('SELECT * FROM workout_sets WHERE user_id=? ORDER BY logged_at DESC LIMIT 40', [athleteId]),
-      dbAll(`SELECT ${PASSIVE_RUN_COACHING_COLUMNS} FROM runs WHERE user_id=? AND ${runActivitySql()} ORDER BY date DESC, created_at DESC LIMIT 10`, [athleteId])
+    const userId = req.user.id;
+    if (!liftRequest(bodyPart, timeAvailable)) {
+      return res.status(400).json({ error: 'Unsupported lift focus or time budget.' });
+    }
+    const date = requestPlanningDate(req, { bodyKeys: [], queryKeys: [] });
+    const [safety, recentSets, recentRuns] = await Promise.all([
+      readLiftSafety(userId, date),
+      dbAll(`SELECT exercise_name, reps, weight_lbs FROM workout_sets
+             WHERE user_id=? ORDER BY logged_at DESC, id LIMIT 12`, [userId]),
+      dbAll(`SELECT ${PASSIVE_RUN_COACHING_COLUMNS} FROM runs
+             WHERE user_id=? AND date<=? AND ${runActivitySql()} ORDER BY date DESC, created_at DESC LIMIT 4`, [userId, date]),
     ]);
+    if (!safety) {
+      return res.status(409).json({ error: 'Current injury or equipment information does not support a lift plan.' });
+    }
+    if (!Array.isArray(recentSets) || !Array.isArray(recentRuns)) throw new Error('Missing training history');
 
-    const plan = await generateLiftPlan({ bodyPart, timeAvailable, profile, recentSets, recentRuns, userId: athleteId }) || {
-      workoutName: `${bodyPart || 'Full Body'} Focus`,
-      exercises: [
-        { name: 'Compound Movement', sets: 3, reps: '8-10', rest: '90s' },
-        { name: 'Accessory Movement', sets: 3, reps: '10-12', rest: '60s' },
-        { name: 'Core Finisher', sets: 2, reps: '12-15', rest: '45s' }
-      ],
-      estimatedTime: `${timeAvailable || 30} min`
-    };
-    await requestImagesForWorkoutItems({ userId: athleteId, items: plan.exercises, source: 'ai_lift_plan' });
-
+    const plan = await generateLiftPlan({ bodyPart, timeAvailable, recentSets, recentRuns, userId, safety });
+    // No transaction spans inference. A cache hit must pass the same final gate.
+    const current = await readLiftSafety(userId, date);
+    if (!current || current.safetyKey !== safety.safetyKey
+      || JSON.stringify(current.equipment) !== JSON.stringify(safety.equipment)) {
+      return res.status(409).json({ error: 'Lift safety information changed. Please try again.' });
+    }
+    if (!plan) return res.status(422).json({ error: 'Could not verify a supported lift plan.' });
+    await requestImagesForWorkoutItems({ userId, items: plan.exercises, source: 'ai_lift_plan' });
     res.json({ plan });
-  } catch (err) {
-    console.error('Error generating lift plan:', err.message);
-    res.status(500).json({ error: 'Failed to generate lift plan' });
+  } catch {
+    console.error('[ai/lift-plan] lift safety or training data unavailable');
+    res.status(503).json({ error: 'Unable to verify lift plan safety.' });
   }
 });
 

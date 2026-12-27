@@ -716,6 +716,10 @@ async function coachingPromptsUsePassiveRunsOnly() {
       recentSets: [],
       recentRuns: [legacyRun],
       userId: 'passive-coaching-lift',
+      safety: {
+        userId: 'passive-coaching-lift', planningDateLocal: todayISO(),
+        safetyKey: 'a'.repeat(64), equipment: ['bodyweight'],
+      },
     });
     await ai.generateWorkoutRecommendation({
       profile: { name: 'Athlete', goal_type: 'fitness' },
