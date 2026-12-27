@@ -1,9 +1,10 @@
 const router = require('express').Router();
+const { isDeepStrictEqual } = require('node:util');
 const { v4: uuidv4 } = require('uuid');
 const { dbGet, dbAll, dbRun } = require('../db');
 const auth = require('../middleware/auth');
 const { generateRunBrief, generateLiftPlan, generateWorkoutRecommendation, generateSessionFeedback, generateBodyPartWorkout, generatePostSessionInsight, sanitize } = require('../services/ai');
-const { requestExerciseImageIfMissing, requestImagesForWorkoutItems } = require('../lib/exerciseImageRequests');
+const { requestImagesForWorkoutItems } = require('../lib/exerciseImageRequests');
 const { isRunActivity, runActivitySql } = require('../lib/runActivity');
 const { readLiftSafety, liftRequest } = require('../lib/liftPlanSafety');
 const dailyExecution = require('../lib/dailyExecution');
@@ -375,6 +376,12 @@ router.get('/run-brief', auth, async (req, res) => {
   }
 });
 
+// No transaction spans inference. Cache hits must pass the same final gate.
+async function liftSafetyUnchanged(safety) {
+  const current = await readLiftSafety(safety.userId, safety.planningDateLocal);
+  return isDeepStrictEqual(current, safety);
+}
+
 router.post('/lift-plan', auth, async (req, res) => {
   try {
     const { bodyPart, timeAvailable } = req.body || {};
@@ -396,10 +403,7 @@ router.post('/lift-plan', auth, async (req, res) => {
     if (!Array.isArray(recentSets) || !Array.isArray(recentRuns)) throw new Error('Missing training history');
 
     const plan = await generateLiftPlan({ bodyPart, timeAvailable, recentSets, recentRuns, userId, safety });
-    // No transaction spans inference. A cache hit must pass the same final gate.
-    const current = await readLiftSafety(userId, date);
-    if (!current || current.safetyKey !== safety.safetyKey
-      || JSON.stringify(current.equipment) !== JSON.stringify(safety.equipment)) {
+    if (!await liftSafetyUnchanged(safety)) {
       return res.status(409).json({ error: 'Lift safety information changed. Please try again.' });
     }
     if (!plan) return res.status(422).json({ error: 'Could not verify a supported lift plan.' });
@@ -471,23 +475,35 @@ router.get('/workout-recommendation', auth, async (req, res) => {
 });
 
 router.post('/workout', auth, async (req, res) => {
+  const userId = req.user.id;
+  let recommendation;
   try {
     const { bodyPart, exercise } = req.body || {};
-    if (!bodyPart || !exercise) return res.status(400).json({ error: 'bodyPart and exercise are required' });
-    const athleteId = req.user.id;
+    if (!bodyPart || typeof exercise !== 'string' || !exercise.trim()) {
+      return res.status(400).json({ error: 'bodyPart and exercise are required' });
+    }
+    const date = requestPlanningDate(req, { bodyKeys: [], queryKeys: [] });
+    const safety = await readLiftSafety(userId, date);
+    if (!safety) {
+      return res.status(409).json({ error: 'Current injury or equipment information does not support a workout.' });
+    }
 
-    const profile = await dbGet('SELECT * FROM users WHERE id=?', [athleteId]);
-    const generated = await generateBodyPartWorkout({ bodyPart, exercise, profile, userId: athleteId });
-    const recommendation = normalizeStrengthRecommendation(generated) || fallbackStrengthRecommendation({ bodyPart, exercise });
-    await requestExerciseImageIfMissing({ userId: athleteId, exerciseName: exercise, source: 'ai_workout_anchor' });
-    await requestImagesForWorkoutItems({ userId: athleteId, items: recommendation.main, source: 'ai_workout' });
-    await requestImagesForWorkoutItems({ userId: athleteId, items: recommendation.warmup, source: 'ai_workout' });
-    await requestImagesForWorkoutItems({ userId: athleteId, items: recommendation.recovery, source: 'ai_workout' });
+    recommendation = await generateBodyPartWorkout({ bodyPart, exercise, userId, safety });
+    if (!await liftSafetyUnchanged(safety)) {
+      return res.status(409).json({ error: 'Lift safety information changed. Please try again.' });
+    }
+    if (!recommendation) return res.status(422).json({ error: 'Could not verify a supported workout.' });
+  } catch {
+    console.error('[ai/workout] lift safety unavailable');
+    return res.status(503).json({ error: 'Unable to verify workout safety.' });
+  }
 
-    res.json({ recommendation });
-  } catch (err) {
-    console.error('Error generating workout:', err.message);
-    res.status(500).json({ error: 'Failed to generate workout' });
+  // No further awaits between the safety check and returning the workout.
+  res.json({ recommendation });
+  try {
+    await requestImagesForWorkoutItems({ userId, items: recommendation.main, source: 'ai_workout' });
+  } catch {
+    console.error('[ai/workout] image request failed');
   }
 });
 
