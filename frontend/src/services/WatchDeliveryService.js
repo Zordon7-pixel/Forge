@@ -1,11 +1,13 @@
-import WatchWorkoutService from './WatchWorkoutService'
+import WatchWorkoutService from './WatchWorkoutService.js'
+import { canonicalRunGoalLabel, treadmillTarget, workoutPhaseLabel } from '../lib/treadmillPresentation.js'
+import { canonicalTargetValue } from '../lib/weeklyRunBrief.js'
 import {
   assertCanonicalWorkoutExecutable,
   buildAcceptedCanonicalWorkout,
   buildFitWorkoutRepresentation,
   encodeWorkoutFit,
   hasCanonicalManifest,
-} from './fit/encodeWorkoutFit'
+} from './fit/encodeWorkoutFit.js'
 
 const FIT_MIME_TYPE = 'application/vnd.ant.fit'
 const FIT_HELP_TEXT = {
@@ -299,24 +301,25 @@ class WatchDeliveryService {
     return exportWorkoutFitFile(normalizedWorkout)
   }
 
-  formatFallbackText(workout = {}) {
+  formatFallbackText(workout = {}, treadmillView = null) {
     const structured = this.buildStructuredWorkout(workout)
     if (structured.canonical) {
       const rows = []
       const append = (steps, depth = 0) => {
         for (const step of Array.isArray(steps) ? steps : []) {
-          const target = Object.entries(step.target || {}).map(([key, value]) => (
-            `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`
-          )).join(', ')
-          rows.push(`${'  '.repeat(depth)}${step.order}. ${step.type}${target ? ` — ${target}` : ''}${step.repeat_count ? ` × ${step.repeat_count}` : ''}`)
+          const { stop_ceiling: ceiling, ...fields } = step.target || {}
+          const target = treadmillView
+            ? treadmillTarget(step.target, treadmillView.units)
+            : [canonicalTargetValue(fields), ceiling && `Stop ceiling: ${canonicalTargetValue(ceiling)}`].filter(Boolean).join(' · ')
+          const phase = workoutPhaseLabel(step.type) + (step.repeat_count ? ` × ${step.repeat_count}` : '')
+          rows.push(`${'  '.repeat(depth)}${step.order}. ${phase}${target ? ` — ${target}` : ''}`)
           if (Array.isArray(step.children)) append(step.children, depth + 1)
         }
       }
       append(structured.steps)
       return [
         structured.title,
-        `Session ${structured.identity.session_id} · revision ${structured.identity.session_revision}`,
-        `Plan revision ${structured.identity.plan_revision} · surface revision ${structured.identity.surface_revision}`,
+        treadmillView && ['Treadmill', canonicalRunGoalLabel(structured)].filter(Boolean).join(' · '),
         ...rows,
         structured.notes ? `Safety/adjustments: ${structured.notes}` : '',
       ].filter(Boolean).join('\n')

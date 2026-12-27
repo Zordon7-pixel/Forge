@@ -70,7 +70,8 @@ function legacySpeed(item, units) {
 
 export function treadmillTarget(target, units) {
   if (!target || typeof target !== 'object') return ''
-  const { pace_range_s_per_km: pace, stop_ceiling: ceiling, ...other } = target
+  const { pace_range_s_per_km: pace, stop_ceiling: ceiling,
+    reference_pace_range_s_per_km: reference, cadence_range_spm: cadence, ...other } = target
   // reference_pace_range_s_per_km is deliberately non-binding.
   const speed = canonicalSpeed(pace, units)
   const limits = Object.entries(ceiling || {}).map(([key, value]) => {
@@ -79,6 +80,7 @@ export function treadmillTarget(target, units) {
   }).filter(Boolean)
   return [
     canonicalTargetValue(other),
+    canonicalTargetValue({ 'Cadence (steps/min)': cadence, 'Reference only (sec/km)': reference }),
     speed || canonicalTargetValue({ pace_range_s_per_km: pace }),
     limits.length ? `Stop ceiling: ${limits.join(', ')}` : '',
   ].filter(Boolean).join(' · ')
@@ -105,7 +107,21 @@ export function treadmillDistance(miles, label, units) {
   return label.replace(/\d+(?:\.\d+)?\s*mi(?:les?)?\b/i, `${(miles * KM_PER_MILE).toFixed(1)} km`)
 }
 
-const phases = { warmup: 'Warm-up', run: 'Run', interval: 'Interval', work: 'Work', repeat: 'Repeat', recovery: 'Recovery', cooldown: 'Cool-down' }
+const phases = {
+  warmup: 'Warm-up', run: 'Run', interval: 'Interval', work: 'Work', repeat: 'Repeat',
+  recovery: 'Recovery', cooldown: 'Cool-down', transition: 'Transition', station: 'Station',
+  strength_exercise: 'Strength exercise', mobility: 'Mobility', manual_instruction: 'Manual instruction',
+}
+
+export function workoutPhaseLabel(type) {
+  return phases[type] || 'Workout step'
+}
+
+export function canonicalRunGoalLabel(workout) {
+  const { distance_m: meters, duration_s: seconds } = workout.derived_totals || {}
+  if (meters > 0 && (workout.prescription_basis !== 'time' || !seconds)) return `${meters} m`
+  return seconds > 0 ? canonicalTargetValue({ duration_s: seconds }) : ''
+}
 
 function inclineHint(step, text, phase, hillWorkout) {
   const type = phase || step.phase || step.type || ''
@@ -190,7 +206,7 @@ export function treadmillPresentation(workout, units, fallback = {}) {
   // paces. Only the step targets authorize speeds in that case.
   const copy = value => authoritative ? value : treadmillText(value, units)
   return {
-    pace: summary, warmup, steps, recoveries, cooldown, allSteps, authoritative,
+    units, pace: summary, warmup, steps, recoveries, cooldown, allSteps, authoritative,
     description: copy(source.description || source.notes || fallback.description),
     progression: copy(source.progression || (!canonical ? fallback.progression : '')),
   }

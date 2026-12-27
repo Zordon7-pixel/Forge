@@ -2,6 +2,7 @@ import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 import { adaptivePreviewPublicFixture, adaptivePreviewNow } from '../fixtures/adaptivePreviewPublic.mjs'
+import { watchRunPlan } from '../fixtures/watchRun.mjs'
 import {
   createQaToken,
   goalBackwardV24PlanFixture,
@@ -3897,3 +3898,116 @@ test('accepted Plan day displays canonical treadmill repeats and keeps structure
   expect(state.requests.filter(r => r.method !== 'GET' && r.pathname.startsWith('/api/plans'))).toEqual([])
   assertCleanApiAndRuntime(state, errors)
 })
+
+for (const route of ['/plan', '/log-run']) {
+  test(`${route} preserves Outdoor watch defaults and exports accepted treadmill effort steps`, async ({ page }) => {
+    const errors = collectRuntimeErrors(page)
+    const planDay = route === '/plan'
+    const fixture = watchRunPlan({ dateISO: today, day: todayDay, repeat: planDay })
+    const run = fixture.surface_manifest.sessions[0]
+    const state = await installAuthenticatedApi(page, { responses: [
+      ['GET /api/plans/my', fixture],
+      ['GET /api/plans/today', { ...fixture, ...executionWith({ run }) }],
+      ['GET /api/strava/status', { connected: false }],
+    ] })
+    // Exercise the actual send, clipboard and file handlers without a device.
+    await page.addInitScript(() => {
+      window.CapacitorCustomPlatform = { name: 'ios' }
+      window.watchSends = []
+      window.Capacitor = {
+        PluginHeaders: [
+          { name: 'ForgeWatchWorkout', methods: ['isAvailable', 'requestAuthorization', 'scheduleWorkout'].map(name => ({ name, rtype: 'promise' })) },
+          { name: 'App', methods: ['getInfo', 'getLaunchUrl', 'removeListener'].map(name => ({ name, rtype: 'promise' })).concat({ name: 'addListener', rtype: 'callback' }) },
+        ],
+        nativeCallback: () => 'synthetic-listener',
+        nativePromise: async (plugin, method, options) => {
+          if (plugin === 'App') return { version: 'synthetic', build: 'synthetic' }
+          if (method === 'isAvailable') return { available: true }
+          if (method === 'requestAuthorization') return { authorized: true }
+          if (method === 'scheduleWorkout') window.watchSends.push(options.workout)
+          return {}
+        },
+      }
+      Object.defineProperties(navigator, {
+        clipboard: { value: { writeText: async text => { window.watchCopy = text } } },
+        canShare: { value: () => true },
+        share: { value: async ({ files }) => { window.watchFile = files[0] } },
+      })
+    })
+    await page.goto(route)
+    const button = name => page.getByRole('button', { name, exact: true })
+    const modal = page.getByRole('dialog', { name: 'Workout watch options' })
+    if (planDay) await page.locator('.forged-mission-card').click()
+    await expect(button('Outdoor')).toHaveAttribute('aria-pressed', 'true')
+    if (!planDay) await button('Send to Watch').click()
+    const panel = page.getByRole('button', { name: /Copy workout/ }).locator('..')
+    const send = panel.getByRole('button', { name: 'Send to Watch', exact: true })
+    const copy = panel.getByRole('button', { name: /Copy workout/ })
+    await expect(panel).toHaveClass(planDay ? 'mt-2' : 'mb-4')
+    await send.click()
+    await expect(panel).toContainText('Sent to watch.')
+    const outdoor = await page.evaluate(() => window.watchSends[0])
+    const dateLabel = await page.evaluate(() => new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }))
+    // ff40750d uses the rounded display distance on both screens. Only LogRun
+    // supplies generic coaching defaults and a clock-formatted duration.
+    expect(outdoor).toEqual({
+      source: 'forge', kind: 'run', activity: 'running', location: 'outdoor',
+      title: planDay ? 'Intervals' : 'Easy', scheduledAt: expect.any(String),
+      notes: planDay ? '' : 'Easy aerobic run — build consistency without forcing speed.',
+      goal: { type: 'distance', value: 3.1, unit: 'mile' }, targetPaceSecondsPerMile: null,
+      heartRateZone: planDay ? null : 'Easy effort', effort: planDay ? null : 'Conversational aerobic',
+      steps: [
+        'Warm-up · 5 min · 1000 m · RPE: 2–3',
+        ...(planDay ? ['Repeat × 3', 'Interval · 4 min · 800 m · RPE: 7–8', 'Recovery · 1 min 30 sec · 200 m · RPE: 2–3']
+          : ['Run · 20 min · 3000 m · RPE: 3–4']),
+        'Cool-down · 5 min · 1000 m · RPE: 2–3',
+      ],
+      display: {
+        day: planDay ? dateLabel : todayDay, distance: planDay ? '3.1 mi' : '3.1 miles',
+        duration: planDay ? '27 min' : '', pace: '', zone: planDay ? '' : 'Easy effort',
+        focus: planDay ? '' : 'Conversational aerobic',
+      },
+    })
+    await copy.click()
+    await expect(panel).toContainText('Copied workout details.')
+    const outdoorCopy = await page.evaluate(() => window.watchCopy)
+    expect(outdoorCopy).toContain('Goal: 3.1 mile')
+    expect(outdoorCopy).not.toMatch(/adaptive-|Treadmill|[{}"_]/)
+    if (!planDay) await modal.getByRole('button', { name: 'Close', exact: true }).click()
+
+    await button('Treadmill').click()
+    if (!planDay) await button('Watch options').click()
+    await expect(panel).toContainText('Apple Watch manual entry: Warm-up')
+    await expect(panel).toContainText('.FIT: Partially structured')
+    const internal = /adaptive-|projected-road-quality-|[{}"_]|\b(?:mph|km\/h)\b/
+    await expect(panel).not.toContainText(internal)
+    await send.click()
+    await expect(panel).toContainText('Sent to watch.')
+    const treadmill = await page.evaluate(() => window.watchSends[1])
+    expect(treadmill.goal).toEqual({ type: 'distance', unit: 'mile', value: 5000 / 1609.344 })
+    expect(treadmill.targetPaceSecondsPerMile).toBeNull()
+    expect(treadmill.canonical_steps).toEqual(run.steps)
+    expect(treadmill.target_provenance).toEqual(run.target_provenance)
+    await copy.click()
+    await expect(panel).toContainText('Copied workout details.')
+    const instructions = await page.evaluate(() => window.watchCopy)
+    expect(instructions).not.toMatch(internal)
+    expect(instructions).toContain('Warm-up — 1000 m · 5 min · RPE: 2–3')
+    expect(instructions).toContain(planDay ? 'Repeat × 3\n  1. Interval — 800 m · 4 min · RPE: 7–8' : 'Run — 3000 m · 20 min · RPE: 3–4')
+    await panel.getByRole('button', { name: /Export watch workout/ }).click()
+    const fit = page.getByRole('dialog', { name: 'Export to your watch' })
+    await expect(fit).toContainText('5000 m')
+    await expect(fit).not.toContainText(internal)
+    await fit.getByRole('button', { name: 'Create .FIT file' }).click()
+    await expect(panel).toContainText('Workout .FIT file shared.')
+    expect(await page.evaluate(() => window.watchFile.slice(8, 12).text())).toBe('.FIT')
+    if (!planDay) await modal.getByRole('button', { name: 'Close', exact: true }).click()
+    await button('Outdoor').click()
+    if (!planDay) await button('Send to Watch').click()
+    await send.click()
+    await expect(panel).toContainText('Sent to watch.')
+    expect(await page.evaluate(() => window.watchSends[2])).toEqual(outdoor)
+    expect(state.requests.filter(r => r.method !== 'GET' && r.pathname.startsWith('/api/plans'))).toEqual([])
+    assertCleanApiAndRuntime(state, errors)
+  })
+}

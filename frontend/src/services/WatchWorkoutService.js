@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
-import { watchWorkoutUnavailableReason } from './watchWorkoutAvailability'
+import { watchWorkoutUnavailableReason } from './watchWorkoutAvailability.js'
 
 const ForgeWatchWorkout = registerPlugin('ForgeWatchWorkout')
 
@@ -70,7 +70,9 @@ function targetRange(value) {
 function appleGoalForTarget(target = {}) {
   const fields = Object.keys(objectValue(target) || {}).filter((field) => target[field] !== null && target[field] !== undefined)
   const pace = targetRange(target.pace_range_s_per_km)
-  const exactPace = pace && Number.isFinite(pace.minimum) && pace.minimum > 0 && pace.minimum === pace.maximum
+  // The native pacer only supports an exact pace paired with a distance.
+  const exactPace = Number(target.distance_m) > 0 && pace && Number.isFinite(pace.minimum)
+    && pace.minimum > 0 && pace.minimum === pace.maximum
   const allowed = new Set(['distance_m', 'duration_s', ...(exactPace ? ['pace_range_s_per_km'] : [])])
   const exact = fields.every((field) => allowed.has(field))
     && !(Number(target.distance_m) > 0 && Number(target.duration_s) > 0)
@@ -93,6 +95,22 @@ function appleGoalForTarget(target = {}) {
     goal: { type: 'open' },
     targetPaceSecondsPerMile: null,
   }
+}
+
+// Older accepted manifests may carry the doses only on the steps. Count each
+// repeat as a block, without expanding it or assigning one child's pace to all.
+function runTotal(steps, field) {
+  return steps.reduce((sum, step) => sum + (step.type === 'repeat'
+    ? step.repeat_count * runTotal(step.children || [], field)
+    : toNumber(step.target?.[field])), 0)
+}
+
+function appleSessionGoal(workout) {
+  const total = field => workout.derived_totals?.[field] ?? runTotal(workout.steps, field)
+  const distance = total('distance_m')
+  const duration = total('duration_s')
+  const timed = workout.prescription_basis === 'time' && duration > 0
+  return appleGoalForTarget(timed || !(distance > 0) ? { duration_s: duration } : { distance_m: distance })
 }
 
 function appleComponentCapability(step = {}) {
@@ -225,8 +243,10 @@ class WatchWorkoutService {
     const exactSingleRun = Boolean(singleStep?.type === 'run' && singleGoal?.exact)
     const classification = buildAppleCapability(workout, flatSteps, exactSingleRun)
     const representableLeaves = flatSteps.filter((step) => step.type !== 'repeat' && APPLE_STRUCTURED_TYPES.has(step.type))
-    const selectedGoal = exactSingleRun
-      ? singleGoal
+    const useRunTotal = (workout.kind === 'run' || workout.workout_family === 'assessment')
+      && (flatSteps.length > 1 || workout.prescription_basis === 'time')
+    const selectedGoal = useRunTotal
+      ? appleSessionGoal(workout)
       : representableLeaves.length === 1
         ? appleGoalForTarget(representableLeaves[0].target)
         : { goal: { type: 'open' }, targetPaceSecondsPerMile: null }

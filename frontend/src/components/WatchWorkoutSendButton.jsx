@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, ChevronRight, Copy, FileDown, Watch, X } from 'lucide-react'
 import track from '../lib/track'
+import { canonicalRunGoalLabel, workoutPhaseLabel } from '../lib/treadmillPresentation'
 import WatchDeliveryService from '../services/WatchDeliveryService'
 import { athleteWatchAvailabilityMessage, isInternalWatchDiagnostic } from '../services/watchWorkoutAvailability'
 
@@ -11,6 +12,7 @@ function logAvailabilityDiagnostic(reason = '') {
 }
 
 function workoutGoalLabel(workout = {}) {
+  if (workout.canonical) return canonicalRunGoalLabel(workout) || 'Step goals'
   const goal = workout.goal || {}
   if (goal.type === 'distance' && Number(goal.value) > 0) {
     return `${goal.value} ${goal.unit || 'mi'}`
@@ -19,6 +21,10 @@ function workoutGoalLabel(workout = {}) {
     return `${goal.value} ${goal.unit || 'min'}`
   }
   return 'Open goal'
+}
+
+function manualPhases(components) {
+  return components.map(component => workoutPhaseLabel(component.type)).join(', ')
 }
 
 function capabilityLabel(classification) {
@@ -44,11 +50,11 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
     structuredWorkout?.canonical ? WatchDeliveryService.buildFitRepresentation(structuredWorkout) : structuredWorkout
   ), [structuredWorkout])
   const workoutText = useMemo(() => {
-    const original = WatchDeliveryService.formatFallbackText(workout || {})
-    if (!treadmillView) return original
+    if (!treadmillView || structuredWorkout?.canonical) {
+      return WatchDeliveryService.formatFallbackText(workout || {}, treadmillView)
+    }
     const instructions = [treadmillView.pace, ...treadmillView.allSteps].filter(Boolean).join('\n')
-    return structuredWorkout?.canonical ? `${original}\nTreadmill\n${instructions}`
-      : [workout.title, workout.display.distance, workout.display.duration, workout.display.zone, workout.display.focus, instructions, treadmillView.description, treadmillView.progression].filter(Boolean).join('\n')
+    return [workout.title, workout.display.distance, workout.display.duration, workout.display.zone, workout.display.focus, instructions, treadmillView.description, treadmillView.progression].filter(Boolean).join('\n')
   }, [workout, structuredWorkout, treadmillView])
   const fitStepCount = fitRepresentation?.steps?.length || 0
   const fitGoal = workoutGoalLabel(structuredWorkout)
@@ -195,7 +201,7 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
     <div className={className}>
       {treadmillView && <p className="my-2 text-xs" style={{ overflowWrap: 'anywhere' }}>
         {manualOnly ? 'Copy the treadmill steps for manual entry. This plan has no verified structured watch targets.'
-          : 'The watch workout keeps its original activity settings. Set treadmill speed and incline manually.'}
+          : 'Apple Watch keeps the outdoor activity setting. Follow the steps and set treadmill speed and incline manually.'}
       </p>}
       {canonical && (
         <div
@@ -206,10 +212,10 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
           <span aria-hidden="true"> · </span>
           <strong style={{ color: 'var(--text-primary)' }}>.FIT: {capabilityLabel(fitCapability)}</strong>
           {watchManualComponents.length > 0 && (
-            <span> · Apple Watch manual entry: {watchManualComponents.map((component) => component.step_id).join(', ')}</span>
+            <span> · Apple Watch manual entry: {manualPhases(watchManualComponents)}</span>
           )}
           {manualComponents.length > 0 && (
-            <span> · .FIT manual {manualComponents.length === 1 ? 'component' : 'components'} retained: {manualComponents.map((component) => component.step_id).join(', ')}</span>
+            <span> · .FIT manual {manualComponents.length === 1 ? 'component' : 'components'} retained: {manualPhases(manualComponents)}</span>
           )}
           {!executable && <span> · Blocked by the current safety revision.</span>}
         </div>
@@ -338,7 +344,7 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
               </div>
               {manualComponents.length > 0 && (
                 <p style={{ margin: '9px 0 0', color: 'var(--warning)', fontSize: 12, lineHeight: 1.45 }}>
-                  Manual components stay in the file as explicit markers: {manualComponents.map((component) => component.step_id).join(', ')}. They are not silently omitted.
+                  Manual components stay in the file as explicit markers: {manualPhases(manualComponents)}. They are not silently omitted.
                 </p>
               )}
             </div>

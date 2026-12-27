@@ -1,15 +1,18 @@
 import { Encoder, Profile } from '@garmin/fitsdk'
+import { workoutPhaseLabel } from '../../lib/treadmillPresentation.js'
 
 const METERS_PER_MILE = 1609.344
 const FIT_STRING_MAX_BYTES = 254
 const CANONICAL_MANIFEST_SCHEMA = 'goal_backward_surface_manifest_v1'
 const CANONICAL_EXPORT_REVISION = 1
-const CAPABILITIES = new Set([
+// The order also defines capability codes in compact FIT step metadata.
+const STEP_CLASSES = [
   'FULLY_STRUCTURED',
   'PARTIALLY_STRUCTURED',
   'MANUAL_COMPONENTS_REQUIRED',
   'NOT_EXPORTABLE',
-])
+]
+const CAPABILITIES = new Set(STEP_CLASSES)
 const EXECUTABILITY = new Set(['EXECUTABLE', 'RESTRICTED', 'NOT_EXECUTABLE'])
 const STRUCTURED_STEP_TYPES = new Set([
   'warmup', 'run', 'interval', 'repeat', 'recovery', 'transition', 'cooldown',
@@ -158,6 +161,7 @@ export function buildAcceptedCanonicalWorkout(request = {}) {
     steps: clone(session.steps),
     target_provenance: clone(session.target_provenance),
     derived_totals: clone(session.derived_totals || {}),
+    prescription_basis: session.prescription_basis ?? session.prescriptionBasis,
     safety,
     executability: safety.executability,
     capability: clone(session.capability),
@@ -320,7 +324,8 @@ function positiveNumber(value) {
 }
 
 function fitString(value, fallback, { exact = false } = {}) {
-  const text = String(value || fallback || '').replace(/\s+/g, ' ').trim() || fallback
+  const raw = String(value || fallback || '')
+  const text = exact ? raw : raw.replace(/\s+/g, ' ').trim() || fallback
   if (typeof TextEncoder === 'undefined') {
     if (exact && text.length > FIT_STRING_MAX_BYTES) {
       throw canonicalError('CANONICAL_FIT_METADATA_TOO_LARGE', 'Canonical FIT metadata exceeds the exact FIT string limit.')
@@ -329,8 +334,11 @@ function fitString(value, fallback, { exact = false } = {}) {
   }
 
   const encoder = new TextEncoder()
-  if (exact && encoder.encode(text).length > FIT_STRING_MAX_BYTES) {
-    throw canonicalError('CANONICAL_FIT_METADATA_TOO_LARGE', 'Canonical FIT metadata exceeds the exact FIT string limit.')
+  if (exact) {
+    if (encoder.encode(text).length > FIT_STRING_MAX_BYTES) {
+      throw canonicalError('CANONICAL_FIT_METADATA_TOO_LARGE', 'Canonical FIT metadata exceeds the exact FIT string limit.')
+    }
+    return text
   }
   let result = ''
   for (const char of text) {
@@ -512,7 +520,52 @@ function canonicalStepIntensity(step = {}) {
   return 'active'
 }
 
-function canonicalStepMetadata(step = {}) {
+// V2 is only used for oversized notes. The tuple order and codes are wire
+// constants. Array IDs hold a suffix relative to FORGE_META.sid, strings are
+// absolute. Range pairs use aliases, legacy array targets keep their full keys.
+const STEP_PREFIX = 'FORGE_STEP:'
+const targetKeys = {
+  duration_s: 'd', distance_m: 'm', rpe_range: 'r', pace_range_s_per_km: 's', reference_pace_range_s_per_km: 'f',
+  heart_rate_range_bpm: 'h', cadence_range_spm: 'a', rest_s: 'b',
+  stop_ceiling: 'z', heart_rate_bpm: 'H', rpe: 'R', pace_s_per_km: 'P',
+  maximum_heart_rate_bpm: 'MH', maximum_rpe: 'MR', maximum_duration_s: 'MD', maximum_pace_s_per_km: 'MP',
+}
+const expandedKeys = Object.fromEntries(Object.entries(targetKeys).map(([key, alias]) => [alias, key]))
+
+function packTarget(target) {
+  return Object.fromEntries(Object.entries(target).map(([key, value]) => {
+    if (Array.isArray(value)) return [key, value]
+    if (objectValue(value) && targetKeys[key] && key.includes('_range') && Object.keys(value).length === 2
+      && Object.hasOwn(value, 'minimum') && Object.hasOwn(value, 'maximum')) {
+      return [targetKeys[key], [value.minimum, value.maximum]]
+    }
+    return [targetKeys[key] || key, objectValue(value) ? packTarget(value) : value]
+  }))
+}
+
+function unpackTarget(target) {
+  return Object.fromEntries(Object.entries(target).map(([key, value]) => {
+    if (expandedKeys[key] && Array.isArray(value)) return [expandedKeys[key], { minimum: value[0], maximum: value[1] }]
+    return [expandedKeys[key] || key, objectValue(value) ? unpackTarget(value) : value]
+  }))
+}
+
+export function decodeFitStepMetadata(notes, sessionId) {
+  if (!notes.startsWith(STEP_PREFIX)) throw new Error('Missing Forge step metadata')
+  const metadata = JSON.parse(notes.slice(STEP_PREFIX.length))
+  if (!Array.isArray(metadata)) return metadata
+  const [version, id, type, order, parent, count, code, target] = metadata
+  if (version !== 2 || !sessionId || !STEP_CLASSES[code]) throw new Error('Unsupported or unbound Forge step metadata')
+  const expand = value => Array.isArray(value) ? sessionId + value[0] : value
+  return {
+    step_id: expand(id), type, order, classification: STEP_CLASSES[code],
+    ...(parent ? { parent_step_id: expand(parent) } : {}),
+    ...(count ? { repeat_count: count } : {}),
+    ...(target ? { target: unpackTarget(target) } : {}),
+  }
+}
+
+function canonicalStepMetadata(step, sessionId) {
   const metadata = {
     step_id: step.step_id,
     type: step.canonical_type,
@@ -522,16 +575,23 @@ function canonicalStepMetadata(step = {}) {
     classification: step.capability.classification,
   }
   if (step.capability.classification !== 'FULLY_STRUCTURED') metadata.target = clone(step.target || {})
-  return fitString(`FORGE_STEP:${JSON.stringify(metadata)}`, '', { exact: true })
+  const original = STEP_PREFIX + JSON.stringify(metadata)
+  if (new TextEncoder().encode(original).length <= FIT_STRING_MAX_BYTES) return original
+  const compactId = id => id?.startsWith(sessionId) ? [id.slice(sessionId.length)] : id
+  const compact = [
+    2, compactId(metadata.step_id), metadata.type, metadata.order, compactId(metadata.parent_step_id),
+    metadata.repeat_count, STEP_CLASSES.indexOf(metadata.classification), metadata.target && packTarget(metadata.target),
+  ]
+  return fitString(STEP_PREFIX + JSON.stringify(compact), '', { exact: true })
 }
 
-function canonicalWorkoutStepMessage(step, index) {
+function canonicalWorkoutStepMessage(step, index, sessionId) {
   const manual = ['MANUAL_COMPONENTS_REQUIRED', 'NOT_EXPORTABLE'].includes(step.capability.classification)
-  const baseLabel = step.step_id || step.canonical_type || `Step ${index + 1}`
+  const baseLabel = workoutPhaseLabel(step.canonical_type)
   return {
     messageIndex: index,
     wktStepName: fitString(manual ? `Manual: ${baseLabel}` : baseLabel, `Step ${index + 1}`),
-    notes: canonicalStepMetadata(step),
+    notes: canonicalStepMetadata(step, sessionId),
     intensity: canonicalStepIntensity(step),
     ...canonicalStepDuration(step),
     ...canonicalStepTarget(step),
@@ -587,7 +647,7 @@ function encodeCanonicalWorkout(request = {}) {
     numValidSteps: representation.steps.length,
   })
   representation.steps.forEach((step, index) => {
-    encoder.onMesg(MESG_NUM.workoutStep, canonicalWorkoutStepMessage(step, index))
+    encoder.onMesg(MESG_NUM.workoutStep, canonicalWorkoutStepMessage(step, index, representation.identity.session_id))
   })
   return encoder.close()
 }

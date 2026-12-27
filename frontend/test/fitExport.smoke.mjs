@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
 import { Decoder, Stream } from '@garmin/fitsdk'
+import { watchRunPlan } from './fixtures/watchRun.mjs'
+import { validateSurfaceManifest } from '../src/lib/dailyExecutionCore.js'
+import { workoutStartDecision } from '../src/lib/todayPlanAccess.js'
+import { treadmillPresentation } from '../src/lib/treadmillPresentation.js'
+import delivery from '../src/services/WatchDeliveryService.js'
 import {
   buildAcceptedCanonicalWorkout,
   buildFitWorkoutRepresentation,
+  decodeFitStepMetadata,
   encodeWorkoutFit,
 } from '../src/services/fit/encodeWorkoutFit.js'
 
@@ -283,6 +289,104 @@ try {
     (error) => error?.code === 'WORKOUT_NOT_EXECUTABLE',
     'a safety-blocked canonical session must not export',
   )
+  const paced = {
+    pace_range_s_per_km: { minimum: 300, maximum: 330 },
+    reference_pace_range_s_per_km: { minimum: 280, maximum: 340 },
+    cadence_range_spm: { minimum: 170, maximum: 180 },
+    heart_rate_range_bpm: { minimum: 130, maximum: 145 },
+    rest_s: 50,
+    stop_ceiling: { maximum_pace_s_per_km: 296, maximum_rpe: 8, maximum_heart_rate_bpm: 170, maximum_duration_s: 500 },
+  }
+  for (const options of [{}, { repeat: true }, { repeat: true, timed: true },
+    { repeat: true, projected: true }, { repeat: true, projected: true, workTargets: paced }]) {
+    const fixture = watchRunPlan(options)
+    const snapshot = structuredClone(fixture)
+    const { plan, user_plan: userPlan, surface_manifest: manifest } = fixture
+    const session = manifest.sessions[0]
+    const sessionId = session.session_id
+    const surface = validateSurfaceManifest({ plan, userPlan, manifest })
+    assert.equal(surface.status, 'accepted')
+    assert.equal(workoutStartDecision({ execution: { surface }, sessionId, activity: { kind: 'run' } }).allowed, true)
+    for (const field of ['steps', 'target_provenance']) {
+      const drift = structuredClone(plan)
+      drift.plan_data.weeks[0].days[0].sessions[0][field] = []
+      assert.equal(validateSurfaceManifest({ plan: drift, userPlan, manifest }).status, 'blocked')
+    }
+    const structured = delivery.buildStructuredWorkout({ surfaceManifest: manifest, sessionId })
+    const apple = delivery.buildWatchRepresentation(structured)
+    const fit = delivery.buildFitRepresentation(structured)
+    const expectedGoal = options.timed ? { type: 'time', value: 26.5, unit: 'minute' }
+      : { type: 'distance', value: 5000 / 1609.344, unit: 'mile' }
+    assert.deepEqual(apple.goal, expectedGoal)
+    const withoutTotals = structuredClone(structured)
+    withoutTotals.derived_totals = {}
+    assert.deepEqual(delivery.buildWatchRepresentation(withoutTotals).goal, expectedGoal)
+    assert.equal(apple.targetPaceSecondsPerMile, null)
+    assert.equal(apple.capability.classification, 'PARTIALLY_STRUCTURED')
+    for (const payload of [apple, fit]) {
+      assert.deepEqual(payload.canonical_steps, session.steps)
+      assert.deepEqual(payload.target_provenance, session.target_provenance)
+      assert.deepEqual(payload.identity, structured.identity)
+    }
+    if (options.projected) assert.match(fit.steps[1].step_id, /^projected-road-quality-[a-f0-9]{24}-work-repeat$/)
+    else {
+      assert.match(fit.steps[0].step_id, /^adaptive-[a-f0-9]{24}-1$/)
+      if (options.repeat) assert.match(fit.steps[1].step_id, /^adaptive-[a-f0-9]{24}-2-1$/)
+    }
+
+    const { messages, errors } = decodeFit(encodeWorkoutFit(structured))
+    assert.deepEqual(errors, [])
+    const header = firstMessage(messages, 'workoutMesgs')
+    const meta = forgeMetadata(header.wktDescription, 'FORGE_META:')
+    assert.equal(meta.sid, sessionId)
+    assert.equal(meta.pid, session.plan_id)
+    assert.equal(meta.hash, session.content_hash)
+    assert.equal(meta.cap, 'PARTIAL')
+    assert.ok(Buffer.byteLength(header.wktDescription) <= 254)
+    const steps = messageList(messages, 'workoutStepMesgs')
+    assert.equal(header.numValidSteps, steps.length)
+    assert.deepEqual(steps.map(step => step.wktStepName), options.repeat
+      ? ['Warm-up', 'Interval', 'Recovery', 'Repeat', 'Cool-down'] : ['Warm-up', 'Run', 'Cool-down'])
+    for (const [index, step] of steps.entries()) {
+      assert.ok(Buffer.byteLength(step.notes) <= 254)
+      const decoded = decodeFitStepMetadata(step.notes, meta.sid)
+      const expected = fit.steps[index]
+      assert.deepEqual(decoded, {
+        step_id: expected.step_id, type: expected.canonical_type, order: expected.order,
+        ...(expected.parent_step_id ? { parent_step_id: expected.parent_step_id } : {}),
+        ...(expected.repeat_count ? { repeat_count: expected.repeat_count } : {}),
+        classification: 'PARTIALLY_STRUCTURED', target: expected.target,
+      })
+      if (expected.type === 'repeat') continue
+      if (options.timed) assert.equal(durationSeconds(step), expected.target.duration_s)
+      else assert.equal(distanceMeters(step), expected.target.distance_m)
+      assert.equal(step.targetType, expected.target.pace_range_s_per_km ? 'speed' : 'open')
+    }
+    if (options.repeat) {
+      assert.equal(steps[3].durationType, 'repeatUntilStepsCmplt')
+      assert.equal(steps[3].durationStep, 1)
+      assert.equal(steps[3].repeatSteps, 3)
+      assert.equal(decodeFitStepMetadata(steps[1].notes, meta.sid).parent_step_id, session.steps[1].step_id)
+    }
+    const copy = delivery.formatFallbackText(structured, treadmillPresentation(session, 'metric'))
+    assert.ok(copy.includes(options.timed ? 'Treadmill · 26 min 30 sec' : 'Treadmill · 5000 m'))
+    assert.doesNotMatch(copy, /adaptive-|projected-|candidate-plan-|[{}\[\]_"\\]|revision/i)
+    assert.match(copy, /Warm-up .*RPE: 2–3/)
+    assert.match(copy, /Cool-down .*RPE: 2–3/)
+    assert.match(copy, /Stop for sharp pain/)
+    if (options.repeat) assert.match(copy, /Repeat × 3\n  1\. Interval .*RPE: 7–8.*\n  2\. Recovery .*RPE: 2–3/)
+    if (options.workTargets) {
+      assert.equal(steps[1].customTargetSpeedLow, 3.031)
+      assert.equal(steps[1].customTargetSpeedHigh, 3.333)
+      assert.match(copy, /Cadence .*170–180 .*Reference only .*280–340 .*11\.0–12\.0 km\/h .*Stop ceiling: 12\.1 km\/h, maximum rpe: 8/)
+      assert.match(delivery.formatFallbackText(structured, treadmillPresentation(session, 'imperial')), /6\.8–7\.4 mph .*Stop ceiling: 7\.5 mph/)
+    } else assert.doesNotMatch(copy, /km\/h|mph|pace/i)
+    assert.deepEqual(fixture, snapshot)
+  }
+  const timePrimary = watchRunPlan({ repeat: true }).surface_manifest
+  timePrimary.sessions[0].prescription_basis = 'time'
+  assert.deepEqual(delivery.buildWatchRepresentation({ surfaceManifest: timePrimary }).goal,
+    { type: 'time', value: 26.5, unit: 'minute' })
   console.log('PASS fitExport.smoke')
 } catch (error) {
   console.error('FAIL fitExport.smoke')

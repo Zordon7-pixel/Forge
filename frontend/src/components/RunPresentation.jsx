@@ -48,6 +48,10 @@ export function RunPresentationToggle({ view, units, choose }) {
 }
 
 export function PlannedRunWatch({ surface, source, legacy, view, className }) {
+  // Both screens still build their original Outdoor workout, including the
+  // screen-specific goal, pace and defaults. Only Treadmill uses the manifest.
+  if (!view) return <WatchWorkoutSendButton workout={legacy} className={className} />
+
   let workout = legacy
   if (surface?.status === 'accepted') {
     // Send the original server manifest through the delivery service's acceptance
@@ -67,5 +71,5 @@ export function PlannedRunWatch({ surface, source, legacy, view, className }) {
   } else if (surface?.status === 'blocked' || Number(source?.canonical_workout_schema_version) === 1) {
     return <p role="status">Watch export requires a verified workout.</p>
   }
-  return <WatchWorkoutSendButton workout={workout} treadmillView={view} className={className} />
+  return <WatchWorkoutSendButton key="treadmill" workout={workout} treadmillView={view} className={className} />
 }
