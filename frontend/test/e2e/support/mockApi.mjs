@@ -296,6 +296,7 @@ function defaultResponses(user) {
     ['GET /api/watch-sync/recent', {}],
     ['GET /api/watch-sync/status', { connected: false }],
     ['GET /api/stretches/recommended', { stretches: [] }],
+    ['GET /api/ai/lift-equipment', { equipment: null }],
     ['GET /api/ai/workout-recommendation', null],
   ])
 }

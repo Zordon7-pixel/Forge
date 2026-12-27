@@ -16,6 +16,7 @@ global.Date = class extends Date {
 
 const db = new DatabaseSync(':memory:');
 db.exec(`
+  CREATE TABLE user_settings(id PRIMARY KEY, user_id, key, value, updated_at, UNIQUE(user_id, key));
   CREATE TABLE users(id PRIMARY KEY, goal_type, injury_mode DEFAULT 0, injury_notes,
     comeback_mode DEFAULT 0, injury_description DEFAULT '', injury_date DEFAULT '', injury_limitations DEFAULT '');
   CREATE TABLE injury_logs(id, user_id, date, cleared, pain_level);

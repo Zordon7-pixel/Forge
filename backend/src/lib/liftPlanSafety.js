@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const { EQUIPMENT_SET, MOVEMENT_SUBSTITUTIONS } = require('./strengthAdjunct');
 const { buildStrengthExercises } = require('./strengthPrescription');
 const { canonicalStrengthExercise, REFERENCE } = require('./strengthDoseAccounting');
@@ -32,22 +33,77 @@ function inventory(values) {
   return [...owned].sort();
 }
 
-function scheduledEquipment(row, userId, date) {
-  if (!row || row.user_id !== userId || !isAssignmentEffective(row, date)) return null;
-  if (row.user_plan_id && !isISODate(row.effective_from ?? row.started_at?.slice(0, 10))) return null;
-  const raw = row.plan_data ?? row.plan_json;
-  const stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  if (!stored || (stored.strengthPolicy !== undefined && stored.strength_policy !== undefined)
-    || (stored.planMode !== undefined && stored.plan_mode !== undefined)
-    || !planSchema.isHybridMode(stored.planMode ?? stored.plan_mode)) return null;
-  const policy = stored.strengthPolicy ?? stored.strength_policy;
-  if (policy?.enabled !== true) return null;
-  const plan = planSchema.visiblePlanForAssignment(stored, row);
-  const day = dailyExecution.resolvePlanDayForDate({ plan, dateISO: date });
-  const training = dailyExecution.trainingContextFromResolvedDay(day, date);
-  if (!training || day.selectedEntry.injury_adjustment
-    || day.selectedEntry.sessions?.some(session => session.injury_adjustment)) return null;
-  return inventory(training.availableEquipment);
+const EQUIPMENT_KEY = 'lift_equipment';
+// These exact presets can be persisted without an equipment selection by
+// planSchema, concurrentPlan or PlanCatalog. Require Log Lift confirmation.
+const ambiguousPresets = [
+  ['barbell', 'dumbbell'],
+  ['barbell', 'dumbbell', 'rack', 'bench'],
+  ['barbell', 'dumbbell', 'rack', 'bench', 'cable', 'machines'],
+].map(values => inventory(values).join(','));
+
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const parse = value => typeof value === 'string' ? JSON.parse(value) : value;
+
+function validSession(session) {
+  if (!record(session)) return false;
+  if (session.kind !== undefined) return ['run', 'lift', 'rest', 'hyrox'].includes(session.kind);
+  return ['type', 'workout_type', 'workout_family'].some(key =>
+    typeof session[key] === 'string' && session[key].trim());
+}
+
+// The daily adapter tolerates damaged schedules by skipping entries. Validate
+// before using a missing day as evidence that there is no run today.
+function validSchedule(plan) {
+  if (!record(plan) || !Array.isArray(plan.weeks) || !plan.weeks.length) return false;
+  if ('schemaVersion' in plan && ![1, 2, '1', '2'].includes(plan.schemaVersion)) return false;
+  const dates = new Set();
+  for (const week of plan.weeks) {
+    if (!record(week) || ('days' in week && 'sessions' in week)) return false;
+    const days = planSchema.getDayEntries(week);
+    if (!days.length) return false;
+    for (const day of days) {
+      if (!record(day)) return false;
+      if ('date' in day) {
+        if (!isISODate(day.date) || dates.has(day.date)) return false;
+        dates.add(day.date);
+      } else if (!planSchema.DAY_ORDER.includes(day.day)) return false;
+      if ('sessions' in day) {
+        if (!Array.isArray(day.sessions) || !day.sessions.every(validSession)) return false;
+      } else if (!validSession(day) && day.rest !== true) return false;
+    }
+  }
+  return true;
+}
+
+function scheduledPlan(active, userId, date) {
+  if (active === null) return { equipment: null, plan: null };
+  const row = active.row;
+  if (row.user_id !== userId || !isAssignmentEffective(row, date)) return null;
+  if (active.source === 'assigned' && (!row.user_plan_id || row.plan_id !== row.id
+    || !isISODate(row.effective_from ?? row.started_at?.slice(0, 10)))) return null;
+  if (row.progress_json != null) {
+    const progress = parse(row.progress_json);
+    if (!record(progress) || ('removedSessionIds' in progress && (!Array.isArray(progress.removedSessionIds)
+      || progress.removedSessionIds.some(id => typeof id !== 'string' || !id.trim())))) return null;
+  }
+  const stored = parse(row.plan_data === null ? row.plan_json : row.plan_data);
+  if (!validSchedule(stored) || ('strengthPolicy' in stored && 'strength_policy' in stored)
+    || ('planMode' in stored && 'plan_mode' in stored)) return null;
+  const mode = 'planMode' in stored ? stored.planMode : stored.plan_mode;
+  if (mode !== undefined && !planSchema.VALID_MODES.has(mode)) return null;
+  const policy = 'strengthPolicy' in stored ? stored.strengthPolicy : stored.strength_policy;
+  if (policy !== undefined && (!record(policy) || typeof policy.enabled !== 'boolean')) return null;
+  if (mode === 'run_only' && policy?.enabled) return null;
+  let equipment = null;
+  if (policy && 'equipment' in policy) {
+    const owned = inventory(policy.equipment);
+    if (!owned && (policy.enabled || !Array.isArray(policy.equipment) || policy.equipment.length)) return null;
+    if (policy.enabled && planSchema.isHybridMode(mode) && !ambiguousPresets.includes(owned.join(','))) {
+      equipment = owned;
+    }
+  }
+  return { equipment, plan: planSchema.visiblePlanForAssignment(stored, row) };
 }
 
 function resolveLiftAssignment(userId, planningDateLocal) {
@@ -55,9 +111,36 @@ function resolveLiftAssignment(userId, planningDateLocal) {
   return resolveActivePlanForDate(userId, async (sql, params) => {
     const row = await dbGet(sql, params);
     // Only a confirmed absent assignment may fall through to a legacy plan.
-    if (row !== null && !row?.id) throw new Error('Invalid plan evidence');
+    if (row === null) return null;
+    if (!record(row) || typeof row.id !== 'string' || !row.id.trim()) throw new Error('Invalid plan evidence');
+    // Never follow a foreign future assignment to an otherwise usable predecessor.
+    if (!isAssignmentEffective(row, planningDateLocal) && row.user_id !== userId) {
+      throw new Error('Invalid plan lineage');
+    }
     return row;
   }, { planningDateLocal });
+}
+
+async function readLiftContext(userId, date) {
+  const { dbGet } = require('../db');
+  const [active, setting] = await Promise.all([
+    resolveLiftAssignment(userId, date),
+    dbGet('SELECT user_id, key, value, updated_at FROM user_settings WHERE user_id=? AND key=?', [userId, EQUIPMENT_KEY]),
+  ]);
+  const schedule = scheduledPlan(active, userId, date);
+  if (!schedule) return null;
+  let { equipment } = schedule;
+  if (setting !== null) {
+    if (setting?.user_id !== userId || setting.key !== EQUIPMENT_KEY || typeof setting.value !== 'string') {
+      throw new Error('Invalid equipment record');
+    }
+    equipment = inventory(JSON.parse(setting.value));
+    if (!equipment) throw new Error('Invalid saved equipment');
+  }
+  // Bind the assignment, version, progress and raw plan even when two days
+  // project to the same menu. Keep the fingerprint out of model prompts.
+  const trainingKey = createHash('sha256').update(JSON.stringify([active, setting])).digest('hex');
+  return { trainingKey, equipment, plan: schedule.plan };
 }
 
 async function readLiftSafety(userId, planningDateLocal) {
@@ -65,18 +148,25 @@ async function readLiftSafety(userId, planningDateLocal) {
   // open-injury veto, local flags, cleared pain and post-run protection windows.
   const { dbGet } = require('../db');
   const { readAdjustmentSafety } = require('./adjustTodaySafety');
-  const [safety, profile, active] = await Promise.all([
+  const [safety, profile, context] = await Promise.all([
     readAdjustmentSafety(userId, addDays(planningDateLocal, -6), planningDateLocal),
     dbGet(`SELECT id, comeback_mode, injury_description, injury_date, injury_limitations
            FROM users WHERE id=?`, [userId]),
-    resolveLiftAssignment(userId, planningDateLocal),
+    readLiftContext(userId, planningDateLocal),
   ]);
   if (safety.hold || !safety.safetyKey || profile?.id !== userId || profile.comeback_mode !== 0
     || [profile.injury_description, profile.injury_date, profile.injury_limitations]
       .some(field => typeof field !== 'string' || field.trim())) return null;
-  const equipment = scheduledEquipment(active?.row, userId, planningDateLocal);
-  if (!equipment) return null;
-  return { userId, planningDateLocal, safetyKey: safety.safetyKey, equipment };
+  if (!context?.equipment) return null;
+  const day = dailyExecution.resolvePlanDayForDate({ plan: context.plan, dateISO: planningDateLocal });
+  if (day.selectedEntry?.injury_adjustment
+    || day.selectedEntry?.sessions?.some(session => session.injury_adjustment)) return null;
+  const training = dailyExecution.trainingContextFromResolvedDay(day, planningDateLocal);
+  if (day.selectedEntry === null ? training !== null : !training) return null;
+  return {
+    userId, planningDateLocal, safetyKey: safety.safetyKey, runs: safety.runs,
+    equipment: context.equipment, trainingKey: context.trainingKey, runDay: Boolean(training?.run),
+  };
 }
 
 const titles = {
@@ -144,7 +234,8 @@ function liftMenu(userId, safety) {
     || typeof safety.safetyKey !== 'string' || !/^[a-f0-9]{64}$/.test(safety.safetyKey)) return null;
   const owned = inventory(safety.equipment);
   if (!owned) return null;
-  return [...catalog.values()].filter(item => item.required.every(key => owned.includes(key)))
+  return [...catalog.values()].filter(item => (!safety.runDay || !item.targets.includes('legs'))
+    && item.required.every(key => owned.includes(key)))
     .map(({ name, reps, rest, restSeconds, targets }) => ({ name, reps, rest, targets, secondsPerSet: 60 + restSeconds }));
 }
 
@@ -191,4 +282,4 @@ function validateLiftSelection(selection, request, menu) {
   return { workoutName: `${titles[request.bodyPart]} Strength`, exercises, estimatedTime: `${Math.ceil(seconds / 60)} min` };
 }
 
-module.exports = { inventory, resolveLiftAssignment, readLiftSafety, liftRequest, liftMenu, parseLiftSelection, validateLiftSelection };
+module.exports = { EQUIPMENT_KEY, inventory, readLiftContext, resolveLiftAssignment, readLiftSafety, liftRequest, liftMenu, parseLiftSelection, validateLiftSelection };

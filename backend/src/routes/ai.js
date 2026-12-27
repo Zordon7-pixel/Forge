@@ -1,14 +1,13 @@
 const router = require('express').Router();
 const { isDeepStrictEqual } = require('node:util');
 const { v4: uuidv4 } = require('uuid');
-const { dbGet, dbAll, dbRun } = require('../db');
+const { dbGet, dbAll, dbRun, withUserMutation } = require('../db');
 const auth = require('../middleware/auth');
 const { generateRunBrief, generateLiftPlan, generateWorkoutRecommendation, generateSessionFeedback, generateBodyPartWorkout, generatePostSessionInsight } = require('../services/ai');
 const { requestImagesForWorkoutItems } = require('../lib/exerciseImageRequests');
 const { isRunActivity, runActivitySql } = require('../lib/runActivity');
-const { readLiftSafety, resolveLiftAssignment, liftRequest } = require('../lib/liftPlanSafety');
+const { EQUIPMENT_KEY, inventory, readLiftContext, readLiftSafety, liftRequest } = require('../lib/liftPlanSafety');
 const dailyExecution = require('../lib/dailyExecution');
-const planSchema = require('../lib/planSchema');
 const { isPlanningDateAllowed, requestPlanningDate } = require('../lib/requestPlanningDate');
 const {
   buildCompletedWorkoutHistory,
@@ -52,23 +51,61 @@ function normalizeStrengthRecommendation(selectedRecommendation) {
 }
 
 async function loadTodayTraining(userId, dateISO) {
-  const active = await resolveLiftAssignment(userId, dateISO);
-  const row = active?.row;
-  if (!row?.id || row.user_id !== userId) throw new Error('Missing training assignment');
-  const raw = row.plan_data ?? row.plan_json;
-  const stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  const plan = planSchema.visiblePlanForAssignment(stored, row);
-  const resolved = dailyExecution.resolvePlanDayForDate({ plan, dateISO });
+  const context = await readLiftContext(userId, dateISO);
+  if (!context) throw new Error('Invalid training assignment');
+  const resolved = dailyExecution.resolvePlanDayForDate({ plan: context.plan, dateISO });
   const todayTraining = dailyExecution.trainingContextFromResolvedDay(resolved, dateISO);
-  if (!todayTraining) throw new Error('Missing scheduled training');
+  if (resolved.selectedEntry === null ? todayTraining !== null : !todayTraining) {
+    throw new Error('Invalid scheduled training');
+  }
   return {
-    date: dateISO,
-    availableEquipment: todayTraining.availableEquipment,
-    todayRun: todayTraining?.run || null,
-    lift: todayTraining.lift,
-    orderGuidance: todayTraining.orderGuidance,
+    trainingKey: context.trainingKey,
+    todayTraining: {
+      date: dateISO,
+      availableEquipment: context.equipment,
+      todayRun: todayTraining?.run || null,
+      lift: todayTraining?.lift ?? null,
+      orderGuidance: todayTraining?.orderGuidance ?? null,
+    },
   };
 }
+
+router.get('/lift-equipment', auth, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const date = requestPlanningDate(req, { bodyKeys: [], queryKeys: [] });
+    const context = await readLiftContext(req.user.id, date);
+    if (!context) throw new Error('Invalid training context');
+    res.json({ equipment: context.equipment });
+  } catch {
+    res.status(503).json({ error: 'Could not verify lift equipment.' });
+  }
+});
+
+router.put('/lift-equipment', auth, async (req, res) => {
+  const values = req.body?.equipment;
+  const equipment = Array.isArray(values) && values.length <= 10 && inventory(values);
+  if (!equipment) return res.status(400).json({ error: 'Choose valid lift equipment.' });
+  const userId = req.user.id;
+  try {
+    const value = JSON.stringify(equipment);
+    await withUserMutation(userId, async tx => {
+      const saved = await tx.get(
+        `INSERT INTO user_settings (id, user_id, key, value, updated_at)
+         VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id, key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+         RETURNING user_id, key, value`,
+        [uuidv4(), userId, EQUIPMENT_KEY, value]
+      );
+      if (saved?.user_id !== userId || saved.key !== EQUIPMENT_KEY || saved.value !== value) {
+        throw new Error('Equipment save not verified');
+      }
+    });
+    res.json({ equipment });
+  } catch {
+    res.status(503).json({ error: 'Could not save lift equipment.' });
+  }
+});
 
 router.post('/session-feedback', auth, async (req, res) => {
   try {
@@ -356,7 +393,7 @@ router.get('/workout-recommendation', auth, async (req, res) => {
     if (!safety) {
       return res.status(409).json({ error: 'Current injury or equipment information does not support a workout.' });
     }
-    const [profile, recentRuns, recentSessions, recentSets, todayTraining] = await Promise.all([
+    const [profile, recentRuns, recentSessions, recentSets, training] = await Promise.all([
       dbGet('SELECT id, goal_type FROM users WHERE id=?', [userId]),
       dbAll(`SELECT ${PASSIVE_RUN_COACHING_COLUMNS} FROM runs WHERE user_id=? AND date<=? AND ${runActivitySql()} ORDER BY date DESC, created_at DESC LIMIT 10`, [userId, dateISO]),
       dbAll(
@@ -377,13 +414,14 @@ router.get('/workout-recommendation', auth, async (req, res) => {
     if (profile?.id !== userId || ![recentRuns, recentSessions, recentSets].every(Array.isArray)) {
       throw new Error('Missing workout history');
     }
+    if (training?.trainingKey !== safety.trainingKey) throw new Error('Inconsistent scheduled training');
     const recentCompletedWorkouts = workoutsWithinRecoveryWindow(
       buildCompletedWorkoutHistory(recentSessions, recentSets)
     );
 
     const selectedRecommendation = await generateWorkoutRecommendation({
       userId, safety, profile, recentRuns, recentWorkouts: recentCompletedWorkouts,
-      todayTraining,
+      todayTraining: training.todayTraining,
     });
 
     // A cache hit and an invalid selection both require a fresh safety read.
@@ -396,7 +434,7 @@ router.get('/workout-recommendation', auth, async (req, res) => {
       return res.status(409).json({ error: 'Current injury or equipment information does not support a workout.' });
     }
     if (!selectedRecommendation || !isDeepStrictEqual(current, safety)
-      || !isDeepStrictEqual(currentTraining, todayTraining)) {
+      || !isDeepStrictEqual(currentTraining, training)) {
       return res.status(422).json({ error: 'Could not verify a supported workout recommendation.' });
     }
     res.json({ recommendation: normalizeStrengthRecommendation(selectedRecommendation) });

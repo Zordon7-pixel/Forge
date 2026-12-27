@@ -20,6 +20,26 @@ const MUSCLE_GROUPS = [
   { key: 'core', label: 'Core' },
 ]
 
+const LIFT_EQUIPMENT = {
+  bodyweight: 'Bodyweight only', dumbbell: 'Dumbbells', bench: 'Bench', barbell: 'Barbell',
+  rack: 'Rack', kettlebell: 'Kettlebells', cable: 'Cable', machine: 'Machines',
+  resistance_bands: 'Resistance bands', pull_up_bar: 'Pull-up bar',
+}
+
+function equipmentLabel(items) {
+  if (items.length === 1 && items[0] === 'bodyweight') return LIFT_EQUIPMENT.bodyweight
+  return items.filter(key => key !== 'bodyweight').map(key => LIFT_EQUIPMENT[key]).join(', ')
+}
+
+function verifiedEquipment(data) {
+  const items = data?.equipment
+  if (!Array.isArray(items) || !items.includes('bodyweight') || new Set(items).size !== items.length ||
+      !items.every(item => typeof item === 'string' && Object.hasOwn(LIFT_EQUIPMENT, item))) {
+    throw new Error('Invalid equipment response')
+  }
+  return items
+}
+
 const BODY_GRAY = '#374151'
 const BODY_ACCENT = 'var(--accent)'
 
@@ -138,6 +158,11 @@ export default function LogLift() {
   const [manualAiError, setManualAiError] = useState('')
   const [feedback, setFeedback] = useState('')
   const [recentLifts, setRecentLifts] = useState([])
+  const [equipment, setEquipment] = useState(null)
+  const [draft, setDraft] = useState([])
+  const [equipmentStatus, setEquipmentStatus] = useState('loading')
+  const [equipmentError, setEquipmentError] = useState('')
+  const equipmentReady = equipmentStatus === 'ready'
 
   useEffect(() => {
     api.get('/auth/me').then(res => {
@@ -163,8 +188,7 @@ export default function LogLift() {
     setManualAiLoading(false)
   }
 
-  const discardUnsafePlans = (err) => {
-    if (![409, 422, 503].includes(err?.response?.status)) return
+  const clearGeneratedWorkouts = () => {
     aiRequests.current = {}
     clearManualWorkout()
     setLiftPlan(null)
@@ -172,7 +196,63 @@ export default function LogLift() {
     setAiLoading(false)
   }
 
+  const discardUnsafePlans = (err) => {
+    if ([409, 422, 503].includes(err?.response?.status)) clearGeneratedWorkouts()
+  }
+
   useEffect(() => {
+    if (equipmentStatus !== 'loading') return
+    let active = true
+    api.get('/ai/lift-equipment').then(({ data }) => {
+      if (!active) return
+      const saved = data?.equipment === null ? null : verifiedEquipment(data)
+      setEquipment(saved)
+      setDraft([])
+      setEquipmentStatus(saved ? 'ready' : 'editing')
+    }).catch(() => {
+      if (active) setEquipmentStatus('error')
+    })
+    return () => { active = false }
+  }, [equipmentStatus])
+
+  const editEquipment = () => {
+    clearGeneratedWorkouts()
+    setTimeAvailable('')
+    setAiError(null)
+    setEquipmentError('')
+    setDraft(equipment.length === 1 ? equipment : equipment.filter(key => key !== 'bodyweight'))
+    setEquipmentStatus('editing')
+  }
+
+  const toggleEquipment = (key) => {
+    setDraft(previous => {
+      if (previous.includes(key)) return previous.filter(item => item !== key)
+      if (key === 'bodyweight') return [key]
+      return [...previous.filter(item => item !== 'bodyweight'), key]
+    })
+  }
+
+  const saveEquipment = async () => {
+    if (equipmentStatus !== 'editing' || !draft.length) return
+    setEquipmentStatus('saving')
+    setEquipmentError('')
+    try {
+      const { data } = await api.put('/ai/lift-equipment', { equipment: draft })
+      const saved = verifiedEquipment(data)
+      const expected = new Set(['bodyweight', ...draft])
+      if (saved.length !== expected.size || !saved.every(key => expected.has(key))) {
+        throw new Error('Equipment save mismatch')
+      }
+      setEquipment(saved)
+      setEquipmentStatus('ready')
+    } catch {
+      setEquipmentError('Could not confirm your equipment. Try saving again or reload.')
+      setEquipmentStatus('editing')
+    }
+  }
+
+  useEffect(() => {
+    if (!equipmentReady) return
     const request = Symbol()
     aiRequests.current.recommendation = request
     setAiLoading(true)
@@ -189,7 +269,7 @@ export default function LogLift() {
       setAiLoading(false)
     })
     return () => { aiRequests.current = {} }
-  }, [])
+  }, [equipmentReady])
 
   // H5: source today's lift from the canonical calendar execution. When a
   // scheduled lift exists it becomes the default primary tab; AI/manual remain
@@ -339,7 +419,7 @@ export default function LogLift() {
   }
 
   const generateManualWorkout = async () => {
-    if (!selectedMuscleGroup || !selectedExercise?.name) return
+    if (!equipmentReady || !selectedMuscleGroup || !selectedExercise?.name) return
     clearManualWorkout()
     const request = Symbol()
     aiRequests.current.manual = request
@@ -529,7 +609,51 @@ export default function LogLift() {
         />
       )}
 
-      {activeTab === 'ai' && (
+      {activeTab !== 'scheduled' && (
+        <section className="rounded-2xl p-4 space-y-2" style={{ background: 'var(--bg-card)', color: 'var(--text-primary)' }}>
+          <h2 className="text-sm font-bold">Equipment for AI workouts</h2>
+          {equipmentStatus === 'loading' && <p role="status">Loading equipment…</p>}
+          {equipmentStatus === 'error' && (
+            <>
+              <p role="alert" className="text-sm">Could not load equipment.</p>
+              <button type="button" className="min-h-11 font-bold" onClick={() => setEquipmentStatus('loading')}>Retry</button>
+            </>
+          )}
+          {equipment && <p className="text-sm">Current equipment · {equipmentLabel(equipment)}</p>}
+          {equipmentReady && (
+            <button type="button" className="min-h-11 font-bold" disabled={loading} onClick={editEquipment}>Change equipment</button>
+          )}
+          {['editing', 'saving'].includes(equipmentStatus) && (
+            <fieldset disabled={equipmentStatus === 'saving'} className="min-w-0">
+              <legend className="text-sm">Choose what you have available. We’ll remember it for next time.</legend>
+              <div className="flex flex-wrap gap-x-4">
+                {Object.entries(LIFT_EQUIPMENT).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 min-h-11 text-sm">
+                    <input type="checkbox" checked={draft.includes(key)} onChange={() => toggleEquipment(key)} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              {equipmentError && <p role="alert" className="text-sm" style={{ color: 'var(--danger)' }}>{equipmentError}</p>}
+              <div className="flex flex-wrap gap-3 mt-2">
+                <button type="button" onClick={saveEquipment} disabled={!draft.length}
+                  className="min-h-11 rounded-xl px-3 font-bold disabled:opacity-50"
+                  style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>
+                  {equipmentStatus === 'saving' ? 'Saving…' : 'Save equipment'}
+                </button>
+                {(equipment || equipmentError) && (
+                  <button type="button" className="min-h-11" onClick={() => {
+                    setEquipmentError('')
+                    setEquipmentStatus('loading')
+                  }}>{equipmentError ? 'Reload equipment' : 'Cancel'}</button>
+                )}
+              </div>
+            </fieldset>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'ai' && equipmentReady && (
         <>
           {aiLoading && (
             <div className="rounded-2xl p-4" style={{ background: 'var(--bg-card)', color: 'var(--text-muted)' }}>
@@ -619,7 +743,7 @@ export default function LogLift() {
           <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>How much time do you have?</p>
           <div className="flex flex-wrap gap-2">
             {['15','30','45','60','90+'].map((t) => (
-              <button key={t} type="button" onClick={async () => {
+              <button key={t} type="button" disabled={!equipmentReady} onClick={async () => {
                 const request = Symbol()
                 aiRequests.current.plan = request
                 setTimeAvailable(t)
@@ -652,7 +776,7 @@ export default function LogLift() {
           {selectedExercise && <p className="text-sm" style={{ color: 'var(--text-primary)' }}>Exercise: {selectedExercise.name}</p>}
           {liftPlan && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{liftPlan.workoutName} · Estimated: {liftPlan.estimatedTime}</p>}
           {selectedMuscleGroup && selectedExercise?.name && (
-            <button type="button" onClick={generateManualWorkout} disabled={manualAiLoading} className="rounded-xl px-4 py-2 text-sm font-bold" style={{ background: 'var(--accent)', color: 'var(--on-accent)', border: 'none' }}>
+            <button type="button" onClick={generateManualWorkout} disabled={!equipmentReady || manualAiLoading} className="rounded-xl px-4 py-2 text-sm font-bold" style={{ background: 'var(--accent)', color: 'var(--on-accent)', border: 'none' }}>
               {manualAiLoading ? 'Generating...' : `Generate AI Workout for ${pretty(selectedMuscleGroup)}`}
             </button>
           )}

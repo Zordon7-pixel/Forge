@@ -538,6 +538,7 @@ ${context}`;
 async function generateLiftPlan({ bodyPart, timeAvailable, recentSets, recentRuns, userId, safety }) {
   try {
     const request = liftRequest(bodyPart, timeAvailable);
+    if (safety?.runDay && ['legs', 'full'].includes(bodyPart)) return null;
     const menu = liftMenu(userId, safety);
     if (!request || !menu || !Array.isArray(recentSets) || !Array.isArray(recentRuns)) return null;
     const sets = recentSets.slice(0, 12);
@@ -638,6 +639,7 @@ async function generateBodyPartWorkout({ bodyPart, exercise, userId, safety }) {
     // Manual LogLift sends no time budget and starts the session with the
     // typed exercise. Resolve it to an owned catalog entry before inference.
     const request = liftRequest(bodyPart, 30);
+    if (safety?.runDay && ['legs', 'full'].includes(bodyPart)) return null;
     const menu = liftMenu(userId, safety);
     if (!request || !menu || typeof exercise !== 'string') return null;
     const typed = exercise.trim().toLowerCase();

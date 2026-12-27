@@ -3727,3 +3727,70 @@ for (const transport of ['mocked evidence failure', 'mocked beyond-42-day horizo
     }
   }
 })
+
+test('Log Lift saves explicit equipment, retires stale workouts and reuses the last successful save', async ({ page }) => {
+  const firstLoad = Promise.withResolvers()
+  const firstSave = Promise.withResolvers()
+  const lateWorkout = Promise.withResolvers()
+  let equipment = null
+  let failSave = false
+  let reads = 0
+  const state = await installAuthenticatedApi(page, { responses: [
+    ['GET /api/strava/status', { connected: false }],
+    ['GET /api/ai/lift-equipment', async () => {
+      if (++reads === 1) await firstLoad.promise
+      return { equipment }
+    }],
+    ['PUT /api/ai/lift-equipment', async ({ body }) => {
+      await firstSave.promise
+      if (failSave) return qaResponse({ error: 'Save failed' }, 503)
+      equipment = body.equipment
+      return { equipment }
+    }],
+    ['GET /api/ai/workout-recommendation', { recommendation: {
+      workoutName: 'Bodyweight session', target: 'Full Body',
+      main: ['Push-up', 'Dead Bug', 'Bird Dog', 'Tempo bodyweight squat'].map(name => ({ name, sets: 2, reps: '10' })),
+    } }],
+    ['POST /api/ai/workout', () => lateWorkout.promise],
+  ] })
+  const button = name => page.getByRole('button', { name, exact: true })
+  await page.goto('/log-lift')
+  await expect(page.getByText('Loading equipment…')).toBeVisible()
+  firstLoad.resolve()
+  await expect(button('Save equipment')).toBeDisabled()
+  await page.getByLabel('Dumbbells', { exact: true }).check()
+  await page.getByLabel('Bodyweight only', { exact: true }).check()
+  await expect(page.getByLabel('Dumbbells', { exact: true })).not.toBeChecked()
+  await button('Save equipment').click()
+  await expect(button('Saving…')).toBeDisabled()
+  expect(state.requestsFor('GET', '/api/ai/workout-recommendation')).toHaveLength(0)
+  firstSave.resolve()
+  await expect(button('Start Workout')).toBeVisible()
+  expect(equipment).toEqual(['bodyweight'])
+
+  await button('Manual').click()
+  await button('Chest').click()
+  await page.getByPlaceholder('e.g. Incline Dumbbell Press').fill('Push-up')
+  await button('Generate AI Workout for Chest').click()
+  await expect.poll(() => state.requestsFor('POST', '/api/ai/workout').length).toBe(1)
+  await button('Change equipment').click()
+  await expect(button('30 min')).toBeDisabled()
+  const delivered = page.waitForResponse(response => response.url().endsWith('/api/ai/workout'))
+  lateWorkout.resolve({ recommendation: { workoutName: 'Stale workout', main: [{ name: 'Push-up' }] } })
+  await delivered
+  await page.getByLabel('Dumbbells', { exact: true }).check()
+  failSave = true
+  await button('Save equipment').click()
+  await expect(page.getByText(/Could not confirm your equipment/)).toBeVisible()
+  await expect(page.getByText('Current equipment · Bodyweight only')).toBeVisible()
+  await expect(button('Accept and Start')).toHaveCount(0)
+  await button('AI Recommends').click()
+  await expect(button('Start Workout')).toHaveCount(0)
+  expect(state.requestsFor('GET', '/api/ai/workout-recommendation')).toHaveLength(1)
+  await page.reload()
+  await expect(button('Start Workout')).toBeVisible()
+  await expect(page.getByText('Current equipment · Bodyweight only')).toBeVisible()
+  expect(state.requestsFor('PUT', '/api/ai/lift-equipment').map(entry => entry.body.equipment))
+    .toEqual([['bodyweight'], ['dumbbell']])
+  expect(state.unexpectedRequests).toEqual([])
+})
