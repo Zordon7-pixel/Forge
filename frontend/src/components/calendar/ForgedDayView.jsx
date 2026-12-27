@@ -5,6 +5,8 @@ import {
   Maximize2, Minimize2, Minus, Plus, ChevronLeft, ChevronRight, CheckCircle2, Circle,
   Trash2, HeartPulse, ShieldCheck,
 } from 'lucide-react'
+import { PlannedRunWatch, RunPresentationToggle, useRunPresentation } from '../RunPresentation'
+import { treadmillDistance, treadmillTarget, treadmillText } from '../../lib/treadmillPresentation'
 import WatchWorkoutSendButton from '../WatchWorkoutSendButton'
 import AiGuidanceNote from '../AiGuidanceNote'
 import WatchWorkoutService from '../../services/WatchWorkoutService'
@@ -254,9 +256,16 @@ function PaperSection({ title, tone, icon, children, px }) {
   )
 }
 
-function DayBriefContext({ briefDay, px }) {
+function DayBriefContext({ briefDay, px, presentation, runMiles }) {
   if (!briefDay) return null
   const footwear = briefDay.footwear
+  const { view, units } = presentation
+  let effort = briefDay.effortTarget
+  if (view) {
+    effort = briefDay.canonical
+      ? canonicalStepRows(briefDay.canonical.steps || []).map(({ step }) => treadmillTarget(step.target, units)).filter(Boolean).join(' · ')
+      : view.pace || treadmillText(effort, units)
+  }
   return (
     <section className="forged-day-brief" aria-labelledby="forged-day-mission-title">
       <p className="forged-day-brief-kicker">{briefDay.isToday ? "Today's mission" : 'Session mission'}</p>
@@ -264,8 +273,8 @@ function DayBriefContext({ briefDay, px }) {
       {briefDay.mission && <p className="forged-day-brief-purpose" style={{ fontSize: px(13) }}>{purposeMissionText(briefDay.mission)}</p>}
       <div className="forged-day-brief-facts" role="group" aria-label="Session essentials">
         <span data-intensity={briefDay.intensity.key}>{briefDay.intensity.label}</span>
-        <span>{briefDay.target}</span>
-        {briefDay.effortTarget && <span>{briefDay.effortTarget}</span>}
+        <span>{view ? treadmillDistance(runMiles, briefDay.target, units) : briefDay.target}</span>
+        {effort && <span>{effort}</span>}
         {briefDay.hrTarget && (
           <span title={briefDay.hrTarget.sourceLabel}><HeartPulse size={13} aria-hidden="true" /> {briefDay.hrTarget.zoneLabel} · {briefDay.hrTarget.bpmLabel}</span>
         )}
@@ -273,7 +282,7 @@ function DayBriefContext({ briefDay, px }) {
       {briefDay.adjustmentReason && (
         <p className="forged-adjusted-because" role="status"><strong>Forge adjusted this because:</strong> {briefDay.adjustmentReason}</p>
       )}
-      <CanonicalSessionTruth canonical={briefDay.canonical} px={px} />
+      <CanonicalSessionTruth canonical={briefDay.canonical} px={px} speedUnits={view && units} />
       {footwear && (
         <div className="forged-footwear-card">
           <div className="forged-footwear-head">
@@ -311,15 +320,11 @@ function customerValue(value) {
     .replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, (token) => humanizeMachineValue(token))
 }
 
-function canonicalTargetText(target = {}) {
-  return canonicalTargetValue(target)
-}
-
 function canonicalStepRows(steps = [], depth = 0) {
   return steps.flatMap((step) => [{ step, depth }, ...canonicalStepRows(Array.isArray(step?.children) ? step.children : [], depth + 1)])
 }
 
-function CanonicalSessionTruth({ canonical, session = null, px }) {
+function CanonicalSessionTruth({ canonical, session = null, px, speedUnits }) {
   const truth = canonical || (session?.canonical ? {
     sessionId: session.id,
     sessionRevision: session.sessionRevision,
@@ -336,6 +341,7 @@ function CanonicalSessionTruth({ canonical, session = null, px }) {
     capability: session.capability,
   } : null)
   if (!truth) return null
+  const canonicalTargetText = target => speedUnits ? treadmillTarget(target, speedUnits) : canonicalTargetValue(target)
   const steps = canonicalStepRows(Array.isArray(truth.steps) ? truth.steps : [])
   const targetProvenance = Array.isArray(truth.targetProvenance) ? truth.targetProvenance : []
   const purposeReasonCodes = Array.isArray(truth.purposeReasonCodes) ? truth.purposeReasonCodes : []
@@ -430,6 +436,8 @@ export default function ForgedDayView({
   const sessions = day?.sessions || []
   const recordedRuns = Array.isArray(day?.activities) ? day.activities.filter((activity) => activity.kind === 'run') : []
   const runSession = sessions.find((s) => s.kind === 'run') || null
+  const presentation = useRunPresentation(runSession?.raw)
+  const { view, units } = presentation
   const liftSession = sessions.find((s) => s.kind === 'lift') || null
   const hyroxSessions = sessions.filter((s) => s.kind === 'hyrox')
   const canonicalRestToday = Boolean(
@@ -645,19 +653,23 @@ export default function ForgedDayView({
 
   const renderRun = () => {
     if (!runSession) return null
-    const f = runFacts(runSession)
+    const outdoor = runFacts(runSession)
+    const f = view ? {
+      ...outdoor, ...view,
+      distance: treadmillDistance(runSession.distanceMiles, outdoor.distance, units),
+    } : outdoor
     const done = isDone(runSession)
     const watchWorkout = WatchWorkoutService.buildRunWorkout({
       day: dateLabel,
       typeLabel: runSession.title,
-      distanceLabel: f.distance,
-      durationMinutes: f.durationMinutes,
-      durationLabel: f.durationLabel,
-      prescriptionBasis: f.prescriptionBasis,
-      pace: f.pace || undefined,
-      zone: f.zone || undefined,
-      intensity: f.intensity || undefined,
-      steps: f.steps,
+      distanceLabel: outdoor.distance,
+      durationMinutes: outdoor.durationMinutes,
+      durationLabel: outdoor.durationLabel,
+      prescriptionBasis: outdoor.prescriptionBasis,
+      pace: outdoor.pace || undefined,
+      zone: outdoor.zone || undefined,
+      intensity: outdoor.intensity || undefined,
+      steps: outdoor.steps,
       progression: firstStr(runSession.prescription?.progression, runSession.raw?.progression),
       description: firstStr(runSession.prescription?.description, runSession.raw?.description),
     })
@@ -675,7 +687,7 @@ export default function ForgedDayView({
       <PaperSection title={canonicalTitle} tone="run" px={px}
         icon={<span className="forged-stamp forged-stamp--run" data-state={sessionState(runSession, completedSet)}><Footprints size={16} /></span>}>
         <p className="forged-must-do">Must do</p>
-        <CanonicalSessionTruth session={runSession} px={px} />
+        <CanonicalSessionTruth session={runSession} px={px} speedUnits={view && units} />
         {secondaryTitle && <p className="forged-hand" style={{ fontSize: px(15), margin: '0 0 8px', fontWeight: 800 }}>{secondaryTitle}</p>}
         {isBenchmarkRun && (
           <p className="forged-hand forged-sec-red" style={{ fontSize: px(14), margin: '0 0 8px', fontWeight: 800 }}>
@@ -683,7 +695,7 @@ export default function ForgedDayView({
           </p>
         )}
         {f.purpose && f.purpose !== briefDay?.mission && <p className="forged-hand" style={{ fontSize: px(15), margin: '0 0 8px' }}>{purposeMissionText(f.purpose)}</p>}
-        <div className="forged-paper-metric" style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+        <div className="forged-paper-metric" style={{ overflowWrap: 'anywhere', display: 'flex', flexWrap: 'wrap', gap: 14 }}>
           {f.time && <span style={{ fontSize: px(13) }}><Timer size={13} style={{ verticalAlign: -1 }} /> {f.time}</span>}
           {f.distance && <span style={{ fontSize: px(13) }}><Route size={13} style={{ verticalAlign: -1 }} /> {f.distance}</span>}
           {f.pace && <span style={{ fontSize: px(13) }}><Gauge size={13} style={{ verticalAlign: -1 }} /> {f.pace}</span>}
@@ -746,7 +758,7 @@ export default function ForgedDayView({
             {canExecute && renderRemoveButton(runSession, done)}
           </div>
         )}
-        {canExecute && <>{routePlanner}<WatchWorkoutSendButton workout={watchWorkout} className="mt-2" /></>}
+        {canExecute && <>{routePlanner}<PlannedRunWatch legacy={watchWorkout} source={runSession.raw} surface={planContext.surface} view={view} className="mt-2" /></>}
       </PaperSection>
     )
   }
@@ -908,7 +920,8 @@ export default function ForgedDayView({
         </p>
       )}
 
-      <DayBriefContext briefDay={briefDay} px={px} />
+      {runSession && !isRest && <RunPresentationToggle {...presentation} />}
+      <DayBriefContext briefDay={briefDay} px={px} presentation={presentation} runMiles={runSession?.distanceMiles} />
 
       {renderRecordedRuns()}
 

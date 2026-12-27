@@ -474,12 +474,16 @@ function canonicalStepTarget(step = {}) {
   const target = objectValue(step.target) || {}
   const pace = rangeValue(target.pace_range_s_per_km)
   if (pace && pace.minimum > 0 && pace.maximum >= pace.minimum) {
-    const low = 1000 / pace.maximum
-    const high = 1000 / pace.minimum
+    // FIT stores thousandths of a metre per second. Round ranges inward
+    // whenever representable, including the scaled SDK aliases.
+    const lower = Math.ceil(1_000_000 / pace.maximum)
+    const upper = Math.floor(1_000_000 / pace.minimum)
+    const low = lower <= upper ? lower : Math.round(1_000_000 / pace.maximum)
+    const high = lower <= upper ? upper : Math.round(1_000_000 / pace.minimum)
     return {
       targetType: 'speed', targetValue: 0,
-      customTargetValueLow: Math.round(low * 1000), customTargetValueHigh: Math.round(high * 1000),
-      customTargetSpeedLow: low, customTargetSpeedHigh: high,
+      customTargetValueLow: low, customTargetValueHigh: high,
+      customTargetSpeedLow: low / 1000, customTargetSpeedHigh: high / 1000,
     }
   }
   const heartRate = rangeValue(target.heart_rate_range_bpm)

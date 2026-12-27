@@ -6,7 +6,8 @@ import { useUnits } from '../context/UnitsContext'
 import api from '../lib/api'
 import track from '../lib/track'
 import { parseDuration, formatDurationDisplay } from '../lib/parseDuration'
-import WatchWorkoutSendButton from '../components/WatchWorkoutSendButton'
+import { PlannedRunWatch, RunPresentationToggle, useRunPresentation } from '../components/RunPresentation'
+import { treadmillDistance } from '../lib/treadmillPresentation'
 import AiGuidanceNote from '../components/AiGuidanceNote'
 import { queueRequest } from '../lib/offlineQueue'
 import { scrollToFirstError, validateRunLog } from '../utils/validation'
@@ -261,14 +262,14 @@ function EffortBar({ effort, setEffort }) {
   )
 }
 
-function WorkoutWatchModal({ workout, onClose }) {
+function WorkoutWatchModal({ workout, original, source, surface, view, onClose }) {
   if (!workout) return null
 
-  const watchWorkout = WatchWorkoutService.buildRunWorkout(workout)
+  const watchWorkout = WatchWorkoutService.buildRunWorkout(original)
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4" style={{ background: 'rgba(0,0,0,0.7)' }}>
-      <div className="w-full max-w-md rounded-2xl p-5" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
+      <div role="dialog" aria-label="Workout watch options" className="w-full max-w-md rounded-2xl p-5" style={{ maxHeight: '90dvh', overflowY: 'auto', overflowWrap: 'anywhere', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
         <h3 className="text-xl font-black mb-4" style={{ color: 'var(--text-primary)' }}>Today's Workout</h3>
         <div className="rounded-xl p-4 mb-4" style={{ background: 'var(--bg-base)', border: '1px solid var(--border-subtle)' }}>
           <div className="text-xs font-semibold uppercase mb-2" style={{ color: 'var(--text-muted)' }}>{workout.day}</div>
@@ -276,7 +277,7 @@ function WorkoutWatchModal({ workout, onClose }) {
             {workout.typeLabel}
           </span>
           <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>Distance:</strong> {workout.distanceLabel}</div>
-          {workout.pace && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>Pace:</strong> {workout.pace}</div>}
+          {workout.pace && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>{view ? 'Target' : 'Pace'}:</strong> {workout.pace}</div>}
           {workout.zone && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>Target:</strong> {workout.zone} · {workout.intensity}</div>}
           {workout.durationLabel && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>Est. time:</strong> {workout.durationLabel}</div>}
           {workout.description && <div className="text-sm" style={{ color: 'var(--text-muted)' }}>{workout.description}</div>}
@@ -290,8 +291,7 @@ function WorkoutWatchModal({ workout, onClose }) {
           )}
         </div>
 
-        <WatchWorkoutSendButton workout={watchWorkout} className="mb-4" />
-        <p className="text-sm mb-4" style={{ color: 'var(--text-muted)' }}>Forged Hybrid prepares a structured watch workout. Apple Watch can receive it from the iPhone app now; Garmin, COROS, Polar, Suunto, Wahoo, and TrainingPeaks plug in after partner access.</p>
+        <PlannedRunWatch legacy={watchWorkout} view={view} source={source} surface={surface} className="mb-4" />
         <button onClick={onClose} className="w-full rounded-xl py-2" style={{ background: 'var(--bg-base)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)' }}>Close</button>
       </div>
     </div>
@@ -307,29 +307,32 @@ function scheduledDateLabel(date) {
 
 function ScheduledSessionDetails({ session }) {
   const isRun = session.kind === 'run'
-  const structure = [
-    ...(Array.isArray(session.warmup) ? session.warmup : []),
-    ...(Array.isArray(session.steps) ? session.steps : []),
-    ...(Array.isArray(session.cooldown) ? session.cooldown : []),
-  ]
+  const presentation = useRunPresentation(session)
+  const { view, units } = presentation
+  const structure = view ? view.allSteps : [session.warmup, session.steps || session.structure, session.cooldown]
+    .flatMap(value => isRun ? normalizeSteps(value) : Array.isArray(value) ? value : [])
+  const miles = Number(session.distance_miles)
+  const distanceLabel = `${miles.toFixed(1)} mi`
+  const pace = view ? view.pace : session.pace_target
   return (
-    <div className="rounded-xl p-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
+    <div className="rounded-xl p-3" style={{ overflowWrap: 'anywhere', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
       <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>
         {isRun ? session.displayName : session.title || session.typeLabel}
       </p>
       <p className="mt-1 text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
         {session.typeLabel}{session.title && session.title !== session.displayName ? ` · ${session.title}` : ''}
       </p>
+      {isRun && <RunPresentationToggle {...presentation} />}
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--text-primary)' }}>
-        {Number(session.distance_miles) > 0 && <span><strong>{Number(session.distance_miles).toFixed(1)} mi</strong></span>}
+        {miles > 0 && <span><strong>{view ? treadmillDistance(miles, distanceLabel, units) : distanceLabel}</strong></span>}
         {Number(session.duration_min) > 0 && <span><strong>{Number(session.duration_min)} min</strong></span>}
-        {session.pace_target && <span>Pace: <strong>{session.pace_target}</strong></span>}
+        {pace && <span>{view ? 'Target' : 'Pace'}: <strong>{pace}</strong></span>}
         {session.target_zone && <span>Zone: <strong>{session.target_zone}</strong></span>}
         {session.intensity && <span>Intensity: <strong>{session.intensity}</strong></span>}
         {!isRun && session.focus && <span>Focus: <strong>{session.focus}</strong></span>}
       </div>
-      {session.description && <p className="mt-2 text-xs leading-5" style={{ color: 'var(--text-muted)' }}>{session.description}</p>}
-      {session.progression && <p className="mt-2 text-xs leading-5" style={{ color: 'var(--text-primary)' }}>{session.progression}</p>}
+      {session.description && <p className="mt-2 text-xs leading-5" style={{ color: 'var(--text-muted)' }}>{view ? view.description : session.description}</p>}
+      {session.progression && <p className="mt-2 text-xs leading-5" style={{ color: 'var(--text-primary)' }}>{view ? view.progression : session.progression}</p>}
       {structure.length > 0 && (
         <ol className="mt-2 list-decimal space-y-1 pl-4 text-xs" style={{ color: 'var(--text-muted)' }}>
           {structure.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
@@ -460,6 +463,8 @@ export default function LogRun() {
   const [recentRuns, setRecentRuns] = useState([])
   const [runsLoading, setRunsLoading] = useState(false)
 
+  // Keep the original plan separate from the object used by run start, routes and logging.
+  const [runDetail, setRunDetail] = useState({ source: travelWorkoutOverride })
   const [todayWorkout, setTodayWorkout] = useState(() => travelWorkoutForDisplay(travelWorkoutOverride))
   // H5: canonical scheduled-run handoff — the plan session id + week survive
   // through warmup / ActiveRun so completion targets the exact calendar session.
@@ -496,6 +501,18 @@ export default function LogRun() {
   const durationErrorRef = useRef(null)
   const runIntentDialogRef = useRef(null)
   const runBriefIsAi = runBrief?.source === 'ai'
+  const presentation = useRunPresentation(runDetail.source, todayWorkout)
+  const { view } = presentation
+  const displayedWorkout = view && todayWorkout ? {
+    ...todayWorkout,
+    distanceLabel: treadmillDistance(todayWorkout.distanceMiles, todayWorkout.distanceLabel, presentation.units),
+    pace: view.pace,
+    steps: view.allSteps,
+    zone: view.authoritative && !runDetail.source.target_zone && !runDetail.source.hrZone ? '' : todayWorkout.zone,
+    intensity: view.authoritative ? runDetail.source.intensity : todayWorkout.intensity,
+    description: view.description,
+    progression: view.progression,
+  } : todayWorkout
   const todayCoachingIsAi = runBriefIsAi || Boolean(todayWorkout?.aiReason)
   const monthView = useMemo(
     () => planSchedule ? calendarMonthView(planSchedule, monthCursor, { todayISO: localDateISO() }) : null,
@@ -633,6 +650,7 @@ export default function LogRun() {
           }
           setWorkoutStartAccess(startDecision.access)
           setRunBrief(null)
+          setRunDetail({ source: scheduledRun, surface: execution.surface })
           setTodayWorkout({
             id: scheduledRun.id || '',
             source: 'calendar',
@@ -679,6 +697,7 @@ export default function LogRun() {
         const estimatedSeconds = distanceMiles > 0 && parsePaceToSecondsPerMile(pace)
           ? Math.round(distanceMiles * parsePaceToSecondsPerMile(pace))
           : Number(source.duration_min || 0) > 0 ? Number(source.duration_min) * 60 : 0
+        setRunDetail({ source, surface: execution?.surface })
         setTodayWorkout({
           id: source.id || '',
           source: w ? 'legacy-plan' : 'recommendation',
@@ -1196,8 +1215,8 @@ export default function LogRun() {
         {activeTab === 'today' && (
           <div>
             {todayLoading ? <p style={{ color: 'var(--text-muted)' }}>Loading workout...</p> : todayWorkout ? (
-              <div className="rounded-2xl p-4" style={{ background: 'var(--bg-base)', border: '1px solid var(--border-subtle)' }}>
-                <div className="flex items-start justify-between gap-3 mb-3">
+              <div className="rounded-2xl p-4" style={{ overflowWrap: 'anywhere', background: 'var(--bg-base)', border: '1px solid var(--border-subtle)' }}>
+                <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
                   <span className="inline-block rounded-full px-3 py-1 text-xs font-bold" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>{todayWorkout.typeLabel}</span>
                   {todayWorkout.source === 'calendar' && (
                     <span className="inline-block rounded-full px-2 py-1 text-[10px] font-bold" style={{ background: 'var(--bg-card)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>From your plan</span>
@@ -1208,27 +1227,28 @@ export default function LogRun() {
                 </div>
                 {todayWorkout.displayName && <h2 className="text-xl font-black" style={{ color: 'var(--text-primary)' }}>{todayWorkout.displayName}</h2>}
                 {todayWorkout.title && <p className="mt-1 text-xs font-bold" style={{ color: 'var(--text-muted)' }}>{todayWorkout.typeLabel} · {todayWorkout.title}</p>}
-                <p className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>{todayWorkout.distanceLabel}</p>
+                <p className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>{displayedWorkout.distanceLabel}</p>
+                <RunPresentationToggle {...presentation} />
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <div className="rounded-xl p-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
-                    <p className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>Target pace</p>
-                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{todayWorkout.pace || '--'}</p>
+                    <p className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>{view ? 'Treadmill target' : 'Target pace'}</p>
+                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{displayedWorkout.pace || '--'}</p>
                   </div>
                   <div className="rounded-xl p-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
                     <p className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>Zone</p>
-                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{todayWorkout.zone || '--'}</p>
+                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{displayedWorkout.zone || '--'}</p>
                   </div>
                   <div className="rounded-xl p-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
                     <p className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>Focus</p>
-                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{todayWorkout.intensity || '--'}</p>
+                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{displayedWorkout.intensity || '--'}</p>
                   </div>
                   <div className="rounded-xl p-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
                     <p className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>Est. time</p>
-                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{todayWorkout.durationLabel || '--'}</p>
+                    <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{displayedWorkout.durationLabel || '--'}</p>
                   </div>
                 </div>
-                {todayWorkout.progression && <p className="mt-3 text-sm" style={{ color: 'var(--text-primary)' }}>{todayWorkout.progression}</p>}
-                {todayWorkout.description && <p className="mt-3 text-sm" style={{ color: 'var(--text-muted)' }}>{todayWorkout.description}</p>}
+                {displayedWorkout.progression && <p className="mt-3 text-sm" style={{ color: 'var(--text-primary)' }}>{displayedWorkout.progression}</p>}
+                {displayedWorkout.description && <p className="mt-3 text-sm" style={{ color: 'var(--text-muted)' }}>{displayedWorkout.description}</p>}
                 {todayCoachingIsAi && <AiGuidanceNote />}
                 {runBrief && (
                   <div className="rounded-xl p-3 mt-3" style={{ background: 'var(--accent-dim)', border: '1px solid var(--border-subtle)' }}>
@@ -1237,15 +1257,15 @@ export default function LogRun() {
                     <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>Effort: {runBrief.effort} · BPM: {runBrief.bpmRange} · Cadence: {runBrief.cadence}</p>
                   </div>
                 )}
-                {todayWorkout.steps?.length > 0 && (
+                {displayedWorkout.steps?.length > 0 && (
                   <div className="rounded-xl p-3 mt-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
                     <p className="text-xs font-black uppercase mb-2" style={{ color: 'var(--text-muted)', letterSpacing: 0.8 }}>Workout structure</p>
-                    {todayWorkout.steps.map((step, index) => (
+                    {displayedWorkout.steps.map((step, index) => (
                       <p key={`${step}-${index}`} className="text-xs mb-1" style={{ color: 'var(--text-primary)' }}>{index + 1}. {step}</p>
                     ))}
                   </div>
                 )}
-                <button onClick={() => setShowWatchModal(true)} className="w-full mt-4 rounded-xl py-3 font-bold" style={{ background: 'var(--accent)', color: 'var(--on-accent)', border: 'none', cursor: 'pointer' }}>Send to Watch</button>
+                <button onClick={() => setShowWatchModal(true)} className="w-full mt-4 rounded-xl py-3 font-bold" style={{ background: 'var(--accent)', color: 'var(--on-accent)', border: 'none', cursor: 'pointer' }}>{view ? 'Watch options' : 'Send to Watch'}</button>
                 <button type="button" onClick={startScheduledRun} className="w-full rounded-xl py-3 font-bold mt-3" style={{ background: 'var(--accent)', color: 'var(--on-accent)', border: 'none', cursor: 'pointer', fontSize: 15 }}>
                   {todayWorkout.source === 'calendar' ? 'Start Scheduled Run' : 'Start Run'}
                 </button>
@@ -1419,7 +1439,7 @@ export default function LogRun() {
         <Link to="/" className="mt-5 inline-block text-sm" style={{ color: 'var(--text-muted)' }}>← Back</Link>
       </div>
 
-      {showWatchModal && <WorkoutWatchModal workout={todayWorkout} onClose={() => setShowWatchModal(false)} />}
+      {showWatchModal && <WorkoutWatchModal workout={displayedWorkout} original={todayWorkout} {...runDetail} view={view} onClose={() => setShowWatchModal(false)} />}
 
       {runIntentOpen && createPortal(
         <div className="run-intent-overlay" data-testid="run-intent-overlay">

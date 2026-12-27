@@ -3794,3 +3794,106 @@ test('Log Lift saves explicit equipment, retires stale workouts and reuses the l
     .toEqual([['bodyweight'], ['dumbbell']])
   expect(state.unexpectedRequests).toEqual([])
 })
+
+test('planned run display switches speeds locally and resets for another scheduled workout', async ({ page }, testInfo) => {
+  const errors = collectRuntimeErrors(page)
+  const run = {
+    ...plannedRun, type: 'hills', title: 'Controlled hill repeats', pace_target: 'No faster than 8:15/mi',
+    warmup: ['5 min at 10:00/mi'],
+    steps: ['4 × 60 sec uphill at 8:00–10:00/mi', 'Jog down at 12:00/mi', 'Walk at RPE 2'],
+    cooldown: ['5 min at 6:00/km'],
+  }
+  const next = { ...plannedRun, id: 'next-run', pace_target: '11:00/mi' }
+  const state = await installAuthenticatedApi(page, { responses: [
+    ['GET /api/plans/today', executionWith({ run })],
+    ['GET /api/plans/my', activePlanWithTodaySessions([run], {
+      additionalDays: [{ date: tomorrow, day: tomorrowDay, sessions: [next] }],
+    })],
+  ] })
+  const button = name => page.getByRole('button', { name, exact: true })
+  const mode = page.getByRole('group', { name: 'Run display' })
+  const outdoor = mode.getByRole('button', { name: 'Outdoor' })
+  const treadmill = mode.getByRole('button', { name: 'Treadmill' })
+  await page.goto('/log-run')
+  await expect(outdoor).toHaveAttribute('aria-pressed', 'true')
+  await expect(treadmill).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByText(run.pace_target, { exact: true })).toBeVisible()
+  await expect(page.getByText(/Suggested incline/)).toHaveCount(0)
+  await treadmill.click()
+  await expect(treadmill).toHaveAttribute('aria-pressed', 'true')
+  await expect(button('mph')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('No faster than 7.2 mph')).toBeVisible()
+  await expect(page.getByText('Warm-up · 5 min at 6.0 mph')).toBeVisible()
+  await expect(page.getByText('uphill at 6.0–7.5 mph · Suggested incline')).toBeVisible()
+  await expect(page.getByText(/Suggested incline/)).toHaveCount(1)
+  await expect(page.getByText('Jog down at 5.0 mph')).toBeVisible()
+  await expect(page.getByText('Walk at RPE 2')).toBeVisible()
+  await expect(page.getByText('Cool-down · 5 min at 6.2 mph')).toBeVisible()
+  await button('km/h').click()
+  await expect(button('km/h')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('No faster than 11.7 km/h')).toBeVisible()
+  await expect(page.getByText('uphill at 9.7–12.0 km/h')).toBeVisible()
+  await expect(page.getByText('Cool-down · 5 min at 10.0 km/h')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('treadmill-run-detail.png'), fullPage: true })
+  await button('Watch options').click()
+  await expect(page.getByText(/Copy the treadmill steps for manual entry/)).toBeVisible()
+  await expect(page.getByRole('button', { name: /Export watch workout/ })).toHaveCount(0)
+  await page.getByRole('dialog', { name: 'Workout watch options' }).getByRole('button', { name: 'Close' }).click()
+  await outdoor.click()
+  await expect(page.getByText(run.pace_target, { exact: true })).toBeVisible()
+  await expect(page.getByText(run.steps[0])).toBeVisible()
+  await expect(page.getByText(/Suggested incline/)).toHaveCount(0)
+
+  await button('Week').click()
+  const days = page.locator('article > button[aria-expanded]')
+  await expect(days).toHaveCount(2)
+  await days.first().click()
+  await treadmill.click()
+  await expect(page.getByText('Jog down at 5.0 mph')).toBeVisible()
+  await days.last().click()
+  await expect(outdoor).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('11:00/mi', { exact: true })).toBeVisible()
+  expect(state.requests.filter(r => r.method !== 'GET' && /^\/api\/(plans|users\/settings)/.test(r.pathname))).toEqual([])
+  assertCleanApiAndRuntime(state, errors)
+})
+
+test('accepted Plan day displays canonical treadmill repeats and keeps structured watch export', async ({ page }, testInfo) => {
+  const errors = collectRuntimeErrors(page)
+  const fixture = goalBackwardV24PlanFixture({
+    dateISO: today, day: todayDay, featureMode: 'on', safetyAction: 'NORMAL', safetyScope: [],
+    safetyReasonCodes: [], executability: 'EXECUTABLE', workoutFamily: 'interval_run',
+  })
+  const run = fixture.surface_manifest.sessions[0]
+  run.pace_target = '4:00/mi'
+  run.steps = [
+    { step_id: 'warm', order: 1, type: 'warmup', target: { duration_s: 300 } },
+    { step_id: 'set', order: 2, type: 'repeat', repeat_count: 3, children: [
+      { step_id: 'work', order: 1, type: 'interval', target: { distance_m: 400, pace_range_s_per_km: { minimum: 240, maximum: 300 } } },
+      { step_id: 'rest', order: 2, type: 'recovery', target: { duration_s: 90, heart_rate_range_bpm: { minimum: 120, maximum: 135 } } },
+    ] },
+    { step_id: 'cool', order: 3, type: 'cooldown', target: { duration_s: 300 } },
+  ]
+  run.derived_totals = { distance_m: 1200, duration_s: 870 }
+  const state = await installAuthenticatedApi(page, { responses: [
+    ['GET /api/users/settings', { units: 'metric' }],
+    ['GET /api/plans/my', fixture],
+    ['GET /api/plans/today', { ...fixture, ...executionWith({ run }) }],
+  ] })
+  await page.goto('/plan')
+  await page.locator('.forged-mission-card').click()
+  await expect(page.getByRole('button', { name: 'Outdoor', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Treadmill', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'km/h', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  const steps = page.getByRole('listitem')
+  await expect(steps.filter({ hasText: 'Repeat × 3' })).toBeVisible()
+  await expect(steps.filter({ hasText: 'Interval · 400 m · 12.0–15.0 km/h' })).toBeVisible()
+  await expect(steps.filter({ hasText: 'Recovery · 1 min 30 sec · heart rate range bpm: 120–135' })).toBeVisible()
+  await expect(page.getByText(/24\.1 km\/h/)).toHaveCount(0)
+  await expect(page.getByText('.FIT: Fully structured', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Export watch workout/ })).toBeEnabled()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('treadmill-plan-day.png'), fullPage: true })
+  expect(state.requests.filter(r => r.method !== 'GET' && r.pathname.startsWith('/api/plans'))).toEqual([])
+  assertCleanApiAndRuntime(state, errors)
+})

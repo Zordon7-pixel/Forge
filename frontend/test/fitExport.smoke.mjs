@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { Decoder, Stream } from '@garmin/fitsdk'
 import {
+  buildAcceptedCanonicalWorkout,
   buildFitWorkoutRepresentation,
   encodeWorkoutFit,
 } from '../src/services/fit/encodeWorkoutFit.js'
@@ -206,6 +207,10 @@ try {
   assert.ok(Math.abs(distanceMeters(canonicalSteps[1]) - 1000) <= 2, 'distance must round-trip within ±2 m')
   assert.ok(Math.abs(Number(canonicalSteps[1].customTargetSpeedLow) - (1000 / 245)) <= 0.001, 'slow pace bound must round-trip in canonical metric units')
   assert.ok(Math.abs(Number(canonicalSteps[1].customTargetSpeedHigh) - (1000 / 235)) <= 0.001, 'fast pace bound must round-trip in canonical metric units')
+  assert.ok(canonicalSteps[1].customTargetSpeedLow >= 1000 / 245)
+  assert.ok(canonicalSteps[1].customTargetSpeedHigh <= 1000 / 235)
+  assert.equal(durationSeconds(canonicalSteps[2]), 91)
+  assert.equal(durationSeconds(canonicalSteps[4]), 299)
   assert.equal(canonicalSteps[3].durationType, 'repeatUntilStepsCmplt')
   assert.equal(canonicalSteps[3].durationStep, 1)
   assert.equal(canonicalSteps[3].repeatSteps, 3)
@@ -219,6 +224,27 @@ try {
     ['repeat', 'repeat', 2, 3],
     ['cooldown', 'cooldown', 3, null],
   ])
+
+  // The planned-run UI passes the accepted workout, never displayed speed text.
+  const effortSession = structuredClone(canonicalSession)
+  effortSession.steps[1].children[0].target.pace_range_s_per_km = [300, 330]
+  effortSession.steps[1].children[1].target.rpe_range = [2, 3]
+  effortSession.capability.classification = 'PARTIALLY_STRUCTURED'
+  const accepted = buildAcceptedCanonicalWorkout({ surfaceManifest: canonicalManifest(effortSession) })
+  const original = structuredClone(accepted)
+  const { messages: effortMessages, errors: effortErrors } = decodeFit(encodeWorkoutFit(accepted))
+  assert.deepEqual(effortErrors, [])
+  const effortSteps = messageList(effortMessages, 'workoutStepMesgs')
+  assert.equal(effortSteps[1].targetType, 'speed')
+  assert.equal(effortSteps[1].customTargetSpeedLow, 3.031)
+  assert.equal(effortSteps[1].customTargetSpeedHigh, 3.333)
+  assert.equal(effortSteps[2].targetType, 'open')
+  assert.deepEqual(forgeMetadata(effortSteps[2].notes, 'FORGE_STEP:').target.rpe_range, [2, 3])
+  assert.equal(effortSteps[3].repeatSteps, 3)
+  assert.deepEqual(accepted, original)
+  assert.throws(() => encodeWorkoutFit({
+    ...accepted, canonical_manifest: { ...accepted.canonical_manifest, status: 'rejected' },
+  }), error => error.code === 'CANONICAL_MANIFEST_NOT_ACCEPTED')
 
   const station = {
     step_id: 'station-row', type: 'station', order: 2,

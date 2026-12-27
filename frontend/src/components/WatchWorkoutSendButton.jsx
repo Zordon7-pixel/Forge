@@ -28,7 +28,7 @@ function capabilityLabel(classification) {
   return 'Not exportable'
 }
 
-export default function WatchWorkoutSendButton({ workout, label = 'Send to Watch', className = '', compact = false }) {
+export default function WatchWorkoutSendButton({ workout, treadmillView = null, label = 'Send to Watch', className = '', compact = false }) {
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
@@ -43,7 +43,13 @@ export default function WatchWorkoutSendButton({ workout, label = 'Send to Watch
   const fitRepresentation = useMemo(() => (
     structuredWorkout?.canonical ? WatchDeliveryService.buildFitRepresentation(structuredWorkout) : structuredWorkout
   ), [structuredWorkout])
-  const workoutText = useMemo(() => WatchDeliveryService.formatFallbackText(workout || {}), [workout])
+  const workoutText = useMemo(() => {
+    const original = WatchDeliveryService.formatFallbackText(workout || {})
+    if (!treadmillView) return original
+    const instructions = [treadmillView.pace, ...treadmillView.allSteps].filter(Boolean).join('\n')
+    return structuredWorkout?.canonical ? `${original}\nTreadmill\n${instructions}`
+      : [workout.title, workout.display.distance, workout.display.duration, workout.display.zone, workout.display.focus, instructions, treadmillView.description, treadmillView.progression].filter(Boolean).join('\n')
+  }, [workout, structuredWorkout, treadmillView])
   const fitStepCount = fitRepresentation?.steps?.length || 0
   const fitGoal = workoutGoalLabel(structuredWorkout)
   const canonical = Boolean(structuredWorkout?.canonical)
@@ -52,8 +58,11 @@ export default function WatchWorkoutSendButton({ workout, label = 'Send to Watch
   const watchManualComponents = watchRepresentation?.manual_components || []
   const manualComponents = fitRepresentation?.manual_components || []
   const executable = !canonical || structuredWorkout?.executability === 'EXECUTABLE'
-  const watchExportable = executable && watchCapability !== 'NOT_EXPORTABLE'
-  const fitExportable = executable && fitCapability !== 'NOT_EXPORTABLE'
+  // The legacy exporter guesses a single pace ±5% and synthetic steps. It
+  // cannot express a treadmill cap or the scope of prose instructions.
+  const manualOnly = Boolean(treadmillView && !canonical)
+  const watchExportable = !manualOnly && executable && watchCapability !== 'NOT_EXPORTABLE'
+  const fitExportable = !manualOnly && executable && fitCapability !== 'NOT_EXPORTABLE'
 
   useEffect(() => {
     let active = true
@@ -184,6 +193,10 @@ export default function WatchWorkoutSendButton({ workout, label = 'Send to Watch
 
   return (
     <div className={className}>
+      {treadmillView && <p className="my-2 text-xs" style={{ overflowWrap: 'anywhere' }}>
+        {manualOnly ? 'Copy the treadmill steps for manual entry. This plan has no verified structured watch targets.'
+          : 'The watch workout keeps its original activity settings. Set treadmill speed and incline manually.'}
+      </p>}
       {canonical && (
         <div
           role="status"
@@ -213,7 +226,7 @@ export default function WatchWorkoutSendButton({ workout, label = 'Send to Watch
           {sending ? 'Sending...' : !availability.checked ? 'Checking Apple Watch...' : label}
         </button>
       )}
-      <button
+      {!manualOnly && <button
         type="button"
         onClick={openFitExport}
         disabled={fitSending || !structuredWorkout || !fitExportable}
@@ -246,7 +259,7 @@ export default function WatchWorkoutSendButton({ workout, label = 'Send to Watch
           <span style={{ color: 'var(--text-muted)', fontSize: 12, lineHeight: 1.35 }}>Garmin-compatible manual transfer</span>
         </span>
         <ChevronRight size={19} color="var(--text-muted)" aria-hidden="true" />
-      </button>
+      </button>}
       <button
         type="button"
         onClick={copyWorkout}
