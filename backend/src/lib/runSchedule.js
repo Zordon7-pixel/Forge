@@ -110,6 +110,20 @@ function resolveRunSchedule(profile = {}, target = {}, options = {}) {
   };
 }
 
+// Invalid preferences can also normalize to zero weekdays. Only a missing
+// preference or an actual empty array represents the onboarding default.
+function isDefaultWorkoutPreference(raw) {
+  if (raw == null) return true;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+  }
+  return Array.isArray(raw) && raw.length === 0;
+}
+
 // Modality-specific availability is authoritative. Old clients can continue
 // sending trainingDays, which deliberately supplies the shared legacy fallback.
 function resolveLiftSchedule(profile = {}, target = {}) {
@@ -117,10 +131,10 @@ function resolveLiftSchedule(profile = {}, target = {}) {
   const daysInput = explicitTargetValue(target, 'liftEligibleWeekdays', 'lift_eligible_weekdays');
   const sharedInput = explicitTargetValue(target, 'trainingDays', 'training_days');
   const rawDays = daysInput.supplied ? daysInput.value : sharedInput.supplied ? sharedInput.value
-    : profile.lift_eligible_weekdays ?? profile.preferred_workout_days ?? DEFAULT_TRAINING_DAYS;
-  const liftEligibleWeekdays = normalizeTrainingDays(rawDays);
+    : profile.lift_eligible_weekdays ?? profile.preferred_workout_days;
+  const selectedDays = normalizeTrainingDays(rawDays);
   if (daysInput.supplied && (!Array.isArray(rawDays)
-    || liftEligibleWeekdays.length !== new Set(rawDays.map((day) => String(day || '').trim().slice(0, 3).toLowerCase())).size)) {
+    || selectedDays.length !== new Set(rawDays.map((day) => String(day || '').trim().slice(0, 3).toLowerCase())).size)) {
     return invalid('liftEligibleWeekdays must contain valid weekdays.', 'INVALID_LIFT_WEEKDAYS');
   }
   const fallbackCount = Number(profile.lift_days_per_week);
@@ -134,6 +148,10 @@ function resolveLiftSchedule(profile = {}, target = {}) {
     return invalid('Enable lifting or choose zero lift days.', 'CONFLICTING_LIFT_PREFERENCE');
   }
   const liftDaysPerWeek = target.liftingEnabled === false ? 0 : requestedCount;
+  const useDefaultDays = liftDaysPerWeek > 0 && selectedDays.length === 0
+    && !daysInput.supplied && !sharedInput.supplied && profile.lift_eligible_weekdays == null
+    && isDefaultWorkoutPreference(profile.preferred_workout_days);
+  const liftEligibleWeekdays = useDefaultDays ? DEFAULT_TRAINING_DAYS.slice() : selectedDays;
   if (liftDaysPerWeek > liftEligibleWeekdays.length) {
     return { ...invalid('Lift days cannot exceed your eligible lifting weekdays.', 'LIFT_FREQUENCY_EXCEEDS_WEEKDAYS'),
       details: { classification: 'MODALITY_AVAILABILITY_INSUFFICIENT', modality: 'lift', requested: liftDaysPerWeek,
