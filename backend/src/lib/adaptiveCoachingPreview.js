@@ -147,9 +147,18 @@ async function persist({ tx, row, bundle }) {
   await lifecycle.persistPipelineArtifacts({ tx, artifacts: bundle.artifacts, requireCompleteLinks: true });
   const read = await tx.get('SELECT * FROM plan_generation_candidates WHERE id=? AND user_id=?', [row.id, row.user_id]);
   lifecycle.validateStoredGoalBackwardCandidateBindings(read, { allowedModes: ['preview', 'on'] });
-  if (!read || fields.some((field, index) => field.endsWith('_json')
-    ? hash(typeof read[field] === 'string' ? JSON.parse(read[field]) : read[field]) !== hash(stored[field])
-    : (read[field] instanceof Date ? read[field].toISOString() : read[field]) !== values[index])) fail('READBACK_INVALID');
+  if (!read || fields.some((field, index) => {
+    if (field === 'expires_at') {
+      // The PostgreSQL driver returns TIMESTAMPTZ as text with a local offset.
+      const actual = Date.parse(read.expires_at);
+      const expected = Date.parse(values[index]);
+      return !Number.isFinite(actual) || !Number.isFinite(expected) || actual !== expected;
+    }
+    if (field.endsWith('_json')) {
+      return hash(typeof read[field] === 'string' ? JSON.parse(read[field]) : read[field]) !== hash(stored[field]);
+    }
+    return read[field] !== values[index];
+  })) fail('READBACK_INVALID');
   const readArtifacts = await tx.all('SELECT * FROM planning_pipeline_artifacts WHERE plan_generation_candidate_id=? AND user_id=?', [row.id, row.user_id]);
   if (readArtifacts.length !== 7) fail('READBACK_INVALID');
   const ordered = bundle.artifacts.map(expected => {
