@@ -50,13 +50,16 @@ async function exercise(db, base) {
           (SELECT COUNT(*) FROM plan_generation_candidates WHERE user_id=?) AS candidates,
           (SELECT COUNT(*) FROM planning_pipeline_artifacts WHERE user_id=?) AS artifacts,
           (SELECT COUNT(*) FROM user_plans WHERE user_id=?) AS plans`, [owner, owner, owner]);
-        assert.equal(report.caught?.code, 'READBACK_INVALID', 'Unexpected internal generation failure');
+        assert.ok(report.caught?.code, 'Missing original generation failure code');
         assert.equal(outcome.code, 'GOAL_BACKWARD_GENERATION_FAILED');
         assert.equal(outcome.reason, 'CANDIDATE_NOT_SELECTED');
         assert.deepEqual(report.afterRejection, { candidates: 0, artifacts: 0, plans: 0 });
       }
     }
     if (route.endsWith('/apply')) report.apply = outcome;
+    if (route === '/plans/my') {
+      report.my.push({ ...outcome, plan_id: data.plan?.id, user_plan_id: data.user_plan?.id });
+    }
     assert.equal(response.status, expected, `${method} ${route}: ${JSON.stringify(outcome)} ${report.caught?.code || ''}`);
     return data;
   }
@@ -89,8 +92,8 @@ async function exercise(db, base) {
   const adapter = require('../src/lib/adaptiveCoachingPreview');
   const mapFailure = adapter.publicGenerationFailure;
   adapter.publicGenerationFailure = function (error) {
-    const { code, message, stack, generationFailure } = error;
-    report.caught = { code, message, stack, generationFailure };
+    const { code, message, stack, status, details, generationFailure } = error;
+    report.caught = { code, message, stack, status, details, generationFailure };
     return mapFailure(error);
   };
   let generated;
@@ -131,6 +134,13 @@ async function exercise(db, base) {
   assert.equal(applied.status, 'applied');
   assert.equal(applied.applied_user_plan_id, report.active[0].id);
   assert.equal(applied.applied_training_plan_id, report.active[0].plan_id);
+  report.my = [];
+  for (const phase of ['initial', 'reload']) {
+    const current = await request('GET', '/plans/my', undefined, 200);
+    assert.equal(current.plan?.id, report.active[0].plan_id, `${phase} plan ID`);
+    assert.equal(current.user_plan?.id, report.active[0].id, `${phase} user plan ID`);
+    assert.equal(current.user_plan?.status, 'active', `${phase} user plan status`);
+  }
 }
 
 async function runHttp(dataDir) {

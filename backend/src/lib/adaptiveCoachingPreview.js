@@ -129,6 +129,13 @@ function artifacts({ userId, candidateId, prepared, result, preview, buildSurfac
   return { artifacts: assertPipelineLinks(rows), bindings, surface };
 }
 
+function normalizeArtifactCreatedAt(value) {
+  // Preserve invalid inputs for link validation, especially null (Date would turn it into the epoch).
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : value;
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return value;
+  return new Date(value).toISOString();
+}
+
 async function persist({ tx, row, bundle }) {
   const rejections = await lifecycle.loadCandidateRejectionsForFingerprint({ tx, userId: row.user_id,
     fingerprint: bundle.bindings.material_change_json.apply_bindings });
@@ -167,7 +174,7 @@ async function persist({ tx, row, bundle }) {
     const payload = typeof actual.payload_json === 'string' ? JSON.parse(actual.payload_json) : actual.payload_json;
     if (hash(payload) !== expected.content_hash || actual.content_hash !== expected.content_hash
       || actual.plan_generation_candidate_id !== row.id || actual.user_id !== row.user_id) fail('READBACK_INVALID');
-    return { ...actual, created_at: actual.created_at instanceof Date ? actual.created_at.toISOString() : actual.created_at, payload_json: payload };
+    return { ...actual, created_at: normalizeArtifactCreatedAt(actual.created_at), payload_json: payload };
   });
   assertPipelineLinks(ordered);
 }
