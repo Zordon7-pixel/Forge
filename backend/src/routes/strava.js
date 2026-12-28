@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const router = require('express').Router();
+const { measuredSplits } = require('../lib/adaptivePaceEvidence');
 const rateLimit = require('express-rate-limit');
 
 const { dbGet, dbRun, withUserMutation, withPlanningInputMutation } = require('../db');
@@ -235,7 +236,7 @@ async function findMatchingCanonicalRun(userId, incoming, query) {
 async function enrichRunFromStrava(userId, runId, incoming, query) {
   const routeJson = JSON.stringify(incoming.routeCoords);
   const row = await query.get(
-    `SELECT route_coords, elevation_gain, perceived_effort, avg_heart_rate,
+    `SELECT pace_splits, health_source, health_source_workout_id, route_coords, elevation_gain, perceived_effort, avg_heart_rate,
             calories, workout_metrics_json
      FROM runs WHERE id=? AND user_id=?`,
     [runId, userId]
@@ -273,7 +274,9 @@ async function enrichRunFromStrava(userId, runId, incoming, query) {
   const addHeartRate = (row.avg_heart_rate === null || row.avg_heart_rate === undefined || row.avg_heart_rate === '')
     && incoming.averageHeartRate !== null;
   const addCalories = Number(row.calories || 0) <= 0 && incoming.calories > 0;
-  if (!addRoute && !addElevation && !addEffort && !addHeartRate && !addCalories) return { changes: 0 };
+  const addSplits = row.health_source === 'strava' && row.health_source_workout_id === incoming.activityId
+    && (!row.pace_splits || row.pace_splits === '[]') && incoming.paceSplits.length > 0;
+  if (!addRoute && !addElevation && !addEffort && !addHeartRate && !addCalories && !addSplits) return { changes: 0 };
 
   if (addRoute) metrics.route_enriched_from_strava = 1;
   if (addElevation) metrics.elevation_enriched_from_strava = 1;
@@ -286,7 +289,8 @@ async function enrichRunFromStrava(userId, runId, incoming, query) {
        perceived_effort = CASE WHEN ?=1 THEN ? ELSE perceived_effort END,
        avg_heart_rate = CASE WHEN ?=1 THEN ? ELSE avg_heart_rate END,
        calories = CASE WHEN ?=1 THEN ? ELSE calories END,
-       workout_metrics_json = CASE WHEN ?=1 THEN ? ELSE workout_metrics_json END
+       workout_metrics_json = CASE WHEN ?=1 THEN ? ELSE workout_metrics_json END,
+       pace_splits = COALESCE(?, pace_splits)
      WHERE id=? AND user_id=?`,
     [
       addRoute ? 1 : 0,
@@ -301,6 +305,7 @@ async function enrichRunFromStrava(userId, runId, incoming, query) {
       incoming.calories,
       canWriteMetrics ? 1 : 0,
       JSON.stringify(metrics),
+      addSplits ? JSON.stringify(incoming.paceSplits) : null,
       runId,
       userId,
     ]
@@ -531,6 +536,7 @@ async function syncStravaActivitiesForUser(userId, activities = []) {
     for (const activity of runs) {
       const incoming = normalizeStravaRun(activity);
       if (!incoming.activityId) continue;
+      incoming.paceSplits = measuredSplits(activity, 'strava');
 
       const matchingCanonicalRun = await findMatchingCanonicalRun(userId, incoming, tx);
       if (matchingCanonicalRun) {
@@ -553,8 +559,8 @@ async function syncStravaActivitiesForUser(userId, activities = []) {
           id, user_id, date, type, distance_miles, duration_seconds, perceived_effort,
           calories, notes, watch_mode, watch_activity_type, watch_normalized_type,
           health_source, health_source_workout_id, health_start_at, health_end_at,
-          avg_heart_rate, elevation_gain, route_coords, workout_metrics_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          avg_heart_rate, elevation_gain, route_coords, workout_metrics_json, pace_splits
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO NOTHING`,
         [
           runId,
@@ -577,6 +583,7 @@ async function syncStravaActivitiesForUser(userId, activities = []) {
           incoming.elevationGainFeet,
           routeJson,
           JSON.stringify(workoutMetrics),
+          JSON.stringify(incoming.paceSplits),
         ]
       );
 
@@ -866,3 +873,4 @@ router.delete('/disconnect', auth, async (req, res) => {
 });
 
 module.exports = router;
+module.exports._test = { syncStravaActivitiesForUser };

@@ -1,4 +1,4 @@
-import { canonicalTargetValue } from './weeklyRunBrief.js'
+import { canonicalTargetValue, paceUnitsForStep } from './weeklyRunBrief.js'
 
 const KM_PER_MILE = 1.609344
 
@@ -68,22 +68,28 @@ function legacySpeed(item, units) {
   return speedLabel(seconds, seconds, false, units)
 }
 
-export function treadmillTarget(target, units) {
+export function treadmillTarget(target, units, showGuide = false) {
   if (!target || typeof target !== 'object') return ''
   const { pace_range_s_per_km: pace, stop_ceiling: ceiling,
     reference_pace_range_s_per_km: reference, cadence_range_spm: cadence, ...other } = target
   // reference_pace_range_s_per_km is deliberately non-binding.
   const speed = canonicalSpeed(pace, units)
+  const guide = showGuide && canonicalSpeed(reference, units)
   const limits = Object.entries(ceiling || {}).map(([key, value]) => {
     const limit = key.endsWith('pace_s_per_km') && speedLabel(value, value, true, units, 'upper')
     return limit || canonicalTargetValue({ [key]: value })
   }).filter(Boolean)
   return [
     canonicalTargetValue(other),
-    canonicalTargetValue({ 'Cadence (steps/min)': cadence, 'Reference only (sec/km)': reference }),
+    canonicalTargetValue({ 'Cadence (steps/min)': cadence, 'Reference only (sec/km)': showGuide ? null : reference }),
     speed || canonicalTargetValue({ pace_range_s_per_km: pace }),
+    guide && `Reference speed (guide only): ${guide}`,
     limits.length ? `Stop ceiling: ${limits.join(', ')}` : '',
   ].filter(Boolean).join(' · ')
+}
+
+export function treadmillStepTarget(step, units) {
+  return treadmillTarget(step.target, units, Boolean(paceUnitsForStep(step, units)))
 }
 
 function entries(value) {
@@ -148,7 +154,7 @@ function stepRows(value, units, hillWorkout, phase = '') {
       step.durationMinutes && `${step.durationMinutes} min`, step.durationSeconds && `${step.durationSeconds} sec`,
       step.distanceMiles && treadmillDistance(step.distanceMiles, `${step.distanceMiles} mi`, units),
       step.target_zone, step.hrZone, step.intensity, step.rpe && `RPE ${step.rpe}`,
-      structured ? treadmillTarget(target, units) : target,
+      structured ? treadmillStepTarget(step, units) : target,
     ]
     const pace = step.pace_target || step.paceTarget || step.pace || step.target_pace
     const parts = details.filter(part => typeof part === 'string' || typeof part === 'number')
@@ -182,14 +188,17 @@ export function treadmillPresentation(workout, units, fallback = {}) {
   const authoritative = canonical || hasTargets(rawSteps)
   const pace = source.pace_target || source.pace || source.target_pace || source.targetPace || source.suggestedPace || ''
   let summary = typeof pace === 'string' && pace ? treadmillText(pace, units, true) : legacySpeed(source, units)
+  let hasGuide = false
   if (authoritative) {
     // Never project one interval's speed onto the warm-up or recovery.
     const only = rawSteps.length === 1 && !rawSteps[0].children ? rawSteps[0].target : null
+    hasGuide = Boolean(only?.reference_pace_range_s_per_km && paceUnitsForStep(rawSteps[0], units))
     const effort = typeof pace === 'string' && !/\d+:\d+/.test(pace) ? pace : ''
     const target = only && treadmillTarget({
       pace_range_s_per_km: only.pace_range_s_per_km, rpe_range: only.rpe_range,
       heart_rate_range_bpm: only.heart_rate_range_bpm, stop_ceiling: only.stop_ceiling,
-    }, units)
+      reference_pace_range_s_per_km: hasGuide ? only.reference_pace_range_s_per_km : undefined,
+    }, units, hasGuide)
     summary = [target, effort].filter(Boolean).join(' · ') || (rawSteps.length ? 'See individual steps' : '')
   }
   const hillWorkout = /\b(?:hills?|uphill)\b/i.test([source.type, source.workout_type, source.workout_id, source.title].join(' ').replaceAll('_', ' '))
@@ -206,7 +215,7 @@ export function treadmillPresentation(workout, units, fallback = {}) {
   // paces. Only the step targets authorize speeds in that case.
   const copy = value => authoritative ? value : treadmillText(value, units)
   return {
-    units, pace: summary, warmup, steps, recoveries, cooldown, allSteps, authoritative,
+    units, pace: summary, hasGuide, warmup, steps, recoveries, cooldown, allSteps, authoritative,
     description: copy(source.description || source.notes || fallback.description),
     progression: copy(source.progression || (!canonical ? fallback.progression : '')),
   }

@@ -2177,13 +2177,22 @@ async function buildConcurrentContext(userId, profile, target, tx = null, adapti
   const planningWeekStartDate = concurrentPlan.racePlanWindow(planningDateISO, planningDateISO)?.startDate || planningDateISO;
   const runHistoryStartDate = addPolicyDays(planningWeekStartDate, -56);
   let adaptiveSourceFailure = false;
+  // Keep route geometry out of legacy identity, load hashes and persisted artifacts.
+  const boundedPaceColumn = (name, bytes, alias = name) =>
+    `CASE WHEN octet_length(${name}::text)<=${bytes} THEN ${name} ELSE NULL END AS ${alias}`;
+  const paceColumns = adaptiveGenerationSource ? `,
+              treadmill_speed, health_end_at, ${boundedPaceColumn('run_surface', 80)},
+              ${boundedPaceColumn('surface', 80)}, ${boundedPaceColumn('detected_surface_type', 80)},
+              ${boundedPaceColumn('pace_splits', 32768)}, ${boundedPaceColumn('route_coords', 524288, 'pace_route')},
+              ${boundedPaceColumn('workout_metric_streams_json', 262144)},
+              CASE WHEN octet_length(pace_splits::text)>32768 THEN 1 ELSE 0 END AS pace_splits_oversized` : '';
   const [runs, performanceRuns, workouts, legacyLifts, recentExercises, healthRow, activeInjury, evidenceCorrections] = await Promise.all([
     all(
       `SELECT id, date, distance_miles, duration_seconds, avg_heart_rate,
               pace_avg, health_source, created_at, plan_session_id, planned_session_json,
               heart_rate_zones, workout_metrics_json, watch_mode, notes,
               type, watch_activity_type, watch_normalized_type,
-              health_source_workout_id, health_start_at
+              health_source_workout_id, health_start_at${paceColumns}
        FROM runs
        WHERE user_id=? AND date>=? AND date<=? AND ${runActivitySql()}
        ORDER BY date ASC, created_at ASC`,
@@ -2280,13 +2289,16 @@ async function buildConcurrentContext(userId, profile, target, tx = null, adapti
   const runLoadInput = canonicalizeRunLoadInput({ ...loadInputOptions, runs: rawRuns });
   // Independent SHADOW projection from the same acquired rows. Legacy context,
   // mileage baselines and hashes continue using runLoadInput above.
+  const measured = adaptiveGenerationSource?.measured;
+  const paceSources = measured?.receipt
+    ? require('../lib/adaptivePaceEvidence').preparePaceSources(rawRuns, correctionRows, measured.receipt.measured_receipts) : [];
   const adaptiveRunLoad = adaptiveGenerationSource ? canonicalizeRunLoadInput({ ...loadInputOptions, runs: rawRuns,
     providerCoverage: require('../lib/providerImportCoverage').merge(
       adaptiveGenerationSource.measured?.receipt?.provider_imports?.coverage || [], rawRuns, planningProviderCoverage),
     captureSnapshot: snapshot => { observedSnapshot = snapshot; },
     snapshotPlanningInstant: adaptiveGenerationSource.observationInstant,
     snapshotEvidence: { lifts: legacyLifts, checkIns: adaptiveGenerationSource.checkIns,
-      measured: adaptiveGenerationSource.measured },
+      measured: paceSources.length ? { ...measured, receipt: { ...measured.receipt, pace_sources: paceSources } } : measured },
   }) : null;
   const planningRuns = runLoadInput.canonical_run_rows;
   const performanceLoadInput = canonicalizeRunLoadInput({

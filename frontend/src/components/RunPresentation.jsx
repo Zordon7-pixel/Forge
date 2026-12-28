@@ -9,8 +9,8 @@ export function useRunPresentation(source, fallback) {
   const { units: preference } = useUnits()
   const [selection, setSelection] = useState(null)
   const active = source && selection?.source === source
-  const units = (active && selection.units) || preference
   const treadmill = active && selection.treadmill
+  const units = (treadmill && selection.units) || preference
   return {
     units,
     view: treadmill ? treadmillPresentation(source, units, fallback || {}) : null,

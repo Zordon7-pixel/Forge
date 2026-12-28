@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { measuredSplits } = require('../lib/adaptivePaceEvidence');
 const crypto = require('node:crypto');
 const { v4: uuidv4 } = require('uuid');
 const { dbGet, withPlanningInputMutation } = require('../db');
@@ -514,6 +515,7 @@ function normalizeRow(raw = {}) {
     routeCoords,
     workoutMetrics: workoutMetrics.metrics,
     workoutMetricStreams,
+    paceSplits: type.section === 'run' ? measuredSplits(raw) : [],
     droppedMetricFields: workoutMetrics.droppedFields,
     raw,
   };
@@ -713,8 +715,8 @@ async function insertRun(db, userId, item) {
       watch_normalized_type, health_source, health_source_workout_id, health_start_at, health_end_at, cadence_spm,
       elevation_gain, elevation_loss, route_coords, vo2_max, training_effect_aerobic,
       training_effect_anaerobic, recovery_time_hours, temperature_f, workout_metrics_json, workout_metric_streams_json,
-      plan_session_id, planned_session_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      plan_session_id, planned_session_json, pace_splits
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       runId,
       userId,
@@ -749,6 +751,7 @@ async function insertRun(db, userId, item) {
       JSON.stringify(item.workoutMetricStreams),
       planned?.sessionId || null,
       JSON.stringify(planned || {}),
+      JSON.stringify(item.paceSplits),
     ]
   );
   return runId;
@@ -975,7 +978,8 @@ async function updateExistingRunHealth(db, userId, existingRun, item, { preserve
         ELSE planned_session_json
       END,
       ai_feedback = CASE WHEN CAST(? AS INTEGER)=1 THEN NULL ELSE ai_feedback END,
-      ai_feedback_requested_at = CASE WHEN CAST(? AS INTEGER)=1 THEN NULL ELSE ai_feedback_requested_at END
+      ai_feedback_requested_at = CASE WHEN CAST(? AS INTEGER)=1 THEN NULL ELSE ai_feedback_requested_at END,
+      pace_splits = CASE WHEN COALESCE(pace_splits, '') IN ('', '[]') THEN COALESCE(?, pace_splits) ELSE pace_splits END
      WHERE id=? AND user_id=?`,
     [
       canonicalDistance,
@@ -1016,6 +1020,8 @@ async function updateExistingRunHealth(db, userId, existingRun, item, { preserve
       planned ? JSON.stringify(planned) : null,
       invalidateAiFeedback ? 1 : 0,
       invalidateAiFeedback ? 1 : 0,
+      !preserveRawIdentityFacts && item.sourceWorkoutId && item.sourceWorkoutId === existingRun.health_source_workout_id
+        && item.source === existingRun.health_source && item.paceSplits?.length ? JSON.stringify(item.paceSplits) : null,
       existingRun.id,
       userId,
     ]

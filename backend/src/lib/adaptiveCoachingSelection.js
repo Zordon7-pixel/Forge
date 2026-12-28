@@ -117,6 +117,13 @@ function buildAdaptiveSessionSelection(foundation, domain = {}) {
   const events = ownedEventEntries(foundation, domain.event_material);
   const state = foundation.athlete_state, base = foundation.decision;
   const pairs = usablePairs(state), capacity = base.weekly_objectives.capacities;
+  // The 28-day progression gate is independent of the target policy's 42/56-day windows.
+  const snapshot = foundation.artifacts[0].payload_json;
+  const paceEvidence = snapshot.physical_sources?.pace_sources
+    ? require('./adaptivePaceEvidence').buildPaceEvidence(snapshot, state.adaptive_foundation.completion_pairs) : null;
+  const targetInputs = family => paceEvidence
+    ? { comparable_sessions: paceEvidence.filter(s => s.workout_family === family) }
+    : observedTargetInputs(pairs, family);
   const taper = base.phase === 'TAPER_RACE_WEEK';
   const policy = base.goal_gap[0] ? eventPolicyForGoal(base.goal_gap[0].goal) : null;
   const factor = taper ? policy?.phase_running_floor_factor?.TAPER_RACE_WEEK ?? 0.5
@@ -304,7 +311,7 @@ function buildAdaptiveSessionSelection(foundation, domain = {}) {
       progression_family: progressionFamilyFor(family), progression, duration_s: seconds, distance_m: distance,
       quality_work_s: qualitySeconds,
       ...(qualitySeconds !== null ? { completed_prescription_structure: timedStructure(prior), structure_work_scale: structureScale } : {}),
-      target_inputs: observedTargetInputs(pairs, family), dose_basis: { policy_id: POLICY, authority: recentExposure ? 'OBSERVED_RECENT_SINGLE_EXPOSURE_CAP' : lowerBoundSeed ? 'OBSERVED_LOWER_BOUND_FORWARD_CAP' : 'OBSERVED_WEEKLY_RUNNING',
+      target_inputs: targetInputs(family), dose_basis: { policy_id: POLICY, authority: recentExposure ? 'OBSERVED_RECENT_SINGLE_EXPOSURE_CAP' : lowerBoundSeed ? 'OBSERVED_LOWER_BOUND_FORWARD_CAP' : 'OBSERVED_WEEKLY_RUNNING',
         ...(lowerBoundSeed ? { confidence: 'LOW', coverage_state: 'UNKNOWN', forward_duration_cap_s: observedSeconds } : {}),
         observed_weekly_duration_s: recentExposure || lowerBoundSeed ? null : observedSeconds,
         ...(recentExposure ? { observed_recent_exposure_duration_s: recentExposure.duration_s } : {}), source_evidence_ids: prior ? [prior.observation.evidence_id].filter(Boolean) : recentExposure ? recentExposure.evidence_ids : [...new Set(observedRuns.flatMap(a => a.evidence_ids))],

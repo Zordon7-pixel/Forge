@@ -18,14 +18,16 @@ function buildAdaptiveWorkoutMaterial(entry, decision, planningInstant) {
       derived_athlete_state_field: entry.dose_basis.source_evidence_ids.length ? entry.dose_basis.authority : 'UNKNOWN_RAW_EVIDENCE_REFS_STATE_WEEKLY_AGGREGATE' });
     if (!result.valid) throw new Error(`Adaptive target unavailable: ${f}`);
     const resolved = { ...result.target };
+    const sources = result.provenance.map(p => p.canonical_units.includes('s/km')
+      ? { ...p, authority_level: result.authority_level } : p);
     if (['easy_run', 'recovery_run', 'long_aerobic'].includes(f) && resolved.pace_range_s_per_km) {
       resolved.reference_pace_range_s_per_km = resolved.pace_range_s_per_km;
       delete resolved.pace_range_s_per_km;
       resolved.rpe_range = buildCanonicalMaterialTarget({ workout_family: f,
         decision_id: decision.decision_id, planning_instant: planningInstant }).target.rpe_range;
-      return { target: resolved, provenance: [...result.provenance, ...provenance(['rpe'])] };
+      return { target: resolved, provenance: [...sources, ...provenance(['rpe'])] };
     }
-    return { target: resolved, provenance: result.provenance };
+    return { target: resolved, provenance: sources };
   };
   const steps = [];
   const reboundIds = new Map();

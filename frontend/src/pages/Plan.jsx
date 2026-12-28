@@ -12,6 +12,7 @@ import { previewAndApplyPlan } from '../lib/planCandidates'
 import { executeRacePlanGoalRebuild } from '../lib/planRebuild'
 import { createSurfaceReconcileLatch, reconcileBlockedPlanSurface } from '../lib/planCandidateActivation'
 import { isPlanCandidateReviewCancelled } from '../lib/planCandidateReview'
+import { useUnits } from '../context/UnitsContext'
 import { useProContext } from '../context/ProContext'
 import ProGate from '../components/ProGate'
 import AiGuidanceNote from '../components/AiGuidanceNote'
@@ -120,6 +121,7 @@ function RacePlanReconciliationCard({ candidate, busy, error, onAdd, onReview })
 }
 
 export default function Plan() {
+  const { units } = useUnits()
   const navigate = useNavigate()
   const location = useLocation()
   const { isPro, loading: proLoading } = useProContext()
@@ -460,7 +462,8 @@ export default function Plan() {
     todayISO: today,
     gear: weeklyGear,
     hrContext: weeklyHrContext,
-  }), [calendarModel, weekIndex, completedSet, today, weeklyGear, weeklyHrContext])
+    units,
+  }), [calendarModel, weekIndex, completedSet, today, weeklyGear, units, weeklyHrContext])
   const racePlanReconciliation = useMemo(() => deriveRacePlanReconciliation({
     calendarGoals: model?.goals?.length ? model.goals : model?.goal ? [model.goal] : [],
     savedRaces: races,
@@ -524,7 +527,8 @@ export default function Plan() {
     todayISO: today,
     gear: weeklyGear,
     hrContext: weeklyHrContext,
-  }) : weeklyBrief, [selectedWeek, completedSet, today, weeklyGear, weeklyHrContext, weeklyBrief])
+    units,
+  }) : weeklyBrief, [selectedWeek, completedSet, today, weeklyGear, units, weeklyHrContext, weeklyBrief])
   const selectedBriefDay = useMemo(
     () => selectedWeekBrief?.days?.find((day) => day.dateISO === selectedDayISO) || null,
     [selectedWeekBrief, selectedDayISO],

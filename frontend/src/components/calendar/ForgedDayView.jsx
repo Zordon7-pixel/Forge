@@ -6,7 +6,7 @@ import {
   Trash2, HeartPulse, ShieldCheck,
 } from 'lucide-react'
 import { PlannedRunWatch, RunPresentationToggle, useRunPresentation } from '../RunPresentation'
-import { treadmillDistance, treadmillTarget, treadmillText } from '../../lib/treadmillPresentation'
+import { treadmillDistance, treadmillStepTarget, treadmillText } from '../../lib/treadmillPresentation'
 import WatchWorkoutSendButton from '../WatchWorkoutSendButton'
 import AiGuidanceNote from '../AiGuidanceNote'
 import WatchWorkoutService from '../../services/WatchWorkoutService'
@@ -27,7 +27,7 @@ import {
   technicalFactLabel,
 } from '../../lib/goalBackwardPresentation'
 import { trainingEvidenceKindLabel } from '../../lib/trainingEvidence'
-import { canonicalRunStructure, canonicalTargetValue } from '../../lib/weeklyRunBrief'
+import { canonicalRunStructure, canonicalTargetValue, isPaceSource, paceSourceLabel, paceUnitsForStep } from '../../lib/weeklyRunBrief'
 import './forgedCalendar.css'
 
 const TEXT_SCALES = [0.9, 1, 1.15, 1.3]
@@ -263,7 +263,7 @@ function DayBriefContext({ briefDay, px, presentation, runMiles }) {
   let effort = briefDay.effortTarget
   if (view) {
     effort = briefDay.canonical
-      ? canonicalStepRows(briefDay.canonical.steps || []).map(({ step }) => treadmillTarget(step.target, units)).filter(Boolean).join(' · ')
+      ? canonicalStepRows(briefDay.canonical.steps || []).map(({ step }) => treadmillStepTarget(step, units)).filter(Boolean).join(' · ')
       : view.pace || treadmillText(effort, units)
   }
   return (
@@ -282,7 +282,7 @@ function DayBriefContext({ briefDay, px, presentation, runMiles }) {
       {briefDay.adjustmentReason && (
         <p className="forged-adjusted-because" role="status"><strong>Forge adjusted this because:</strong> {briefDay.adjustmentReason}</p>
       )}
-      <CanonicalSessionTruth canonical={briefDay.canonical} px={px} speedUnits={view && units} />
+      <CanonicalSessionTruth canonical={briefDay.canonical} px={px} units={units} treadmill={Boolean(view)} />
       {footwear && (
         <div className="forged-footwear-card">
           <div className="forged-footwear-head">
@@ -324,7 +324,13 @@ function canonicalStepRows(steps = [], depth = 0) {
   return steps.flatMap((step) => [{ step, depth }, ...canonicalStepRows(Array.isArray(step?.children) ? step.children : [], depth + 1)])
 }
 
-function CanonicalSessionTruth({ canonical, session = null, px, speedUnits }) {
+function prescriptionEvidence(entry) {
+  if (isPaceSource(entry)) return paceSourceLabel(entry)
+  const count = Array.isArray(entry.evidence_ids) ? entry.evidence_ids.length : 0
+  return count ? `${count} accepted evidence source${count === 1 ? '' : 's'}` : 'No accepted evidence source listed'
+}
+
+function CanonicalSessionTruth({ canonical, session = null, px, units, treadmill }) {
   const truth = canonical || (session?.canonical ? {
     sessionId: session.id,
     sessionRevision: session.sessionRevision,
@@ -341,7 +347,9 @@ function CanonicalSessionTruth({ canonical, session = null, px, speedUnits }) {
     capability: session.capability,
   } : null)
   if (!truth) return null
-  const canonicalTargetText = target => speedUnits ? treadmillTarget(target, speedUnits) : canonicalTargetValue(target)
+  const canonicalTargetText = step => treadmill
+    ? treadmillStepTarget(step, units)
+    : canonicalTargetValue(step.target, paceUnitsForStep(step, units))
   const steps = canonicalStepRows(Array.isArray(truth.steps) ? truth.steps : [])
   const targetProvenance = Array.isArray(truth.targetProvenance) ? truth.targetProvenance : []
   const purposeReasonCodes = Array.isArray(truth.purposeReasonCodes) ? truth.purposeReasonCodes : []
@@ -357,13 +365,18 @@ function CanonicalSessionTruth({ canonical, session = null, px, speedUnits }) {
         {purposeReasonCodes.length > 0 && <p><strong>Why:</strong> {purposeReasonCodes.map((reason) => reasonCodeLabel(reason)).join(' · ')}</p>}
         {steps.length > 0 && (
           <div><strong>Accepted steps and targets</strong><ol style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {steps.map(({ step, depth }, index) => <li key={step.step_id || index} style={{ marginLeft: depth * 8 }}>{humanizeMachineValue(step.type)}{canonicalTargetText(step.target) ? ` · ${canonicalTargetText(step.target)}` : ''}</li>)}
+            {steps.map(({ step, depth }, index) => {
+              const target = canonicalTargetText(step)
+              return <li key={step.step_id || index} style={{ marginLeft: depth * 8 }}>{humanizeMachineValue(step.type)}{target ? ` · ${target}` : ''}</li>
+            })}
           </ol></div>
         )}
         {targetProvenance.length > 0 && (
           <div style={{ marginTop: 8 }}><strong>Prescription sources</strong><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
             {targetProvenance.map((entry, index) => (
-              <li key={`${entry.decision_id || 'decision'}-${index}`}>{policyLabel(entry.policy_id)} · {confidenceLabel(entry.confidence)} · {canonicalUnitLabel(entry.canonical_unit)} · {Array.isArray(entry.evidence_ids) && entry.evidence_ids.length ? `${entry.evidence_ids.length} accepted evidence source${entry.evidence_ids.length === 1 ? '' : 's'}` : 'No accepted evidence source listed'}</li>
+              <li key={`${entry.decision_id || 'decision'}-${index}`}>
+                {policyLabel(entry.policy_id)} · {confidenceLabel(entry.confidence)} · {isPaceSource(entry) ? null : `${canonicalUnitLabel(entry.canonical_unit)} · `}{prescriptionEvidence(entry)}
+              </li>
             ))}
           </ul></div>
         )}
@@ -378,7 +391,7 @@ function CanonicalSessionTruth({ canonical, session = null, px, speedUnits }) {
             {targetProvenance.length > 0 && (
               <div><strong>Prescription source verification</strong><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                 {targetProvenance.map((entry, index) => (
-                  <li key={`${entry.decision_id || 'decision'}-technical-${index}`}>Policy: {policyLabel(entry.policy_id)} · version {technicalFactLabel(entry.policy_version)} · {Array.isArray(entry.evidence_ids) && entry.evidence_ids.length ? `${entry.evidence_ids.length} accepted evidence source${entry.evidence_ids.length === 1 ? '' : 's'}` : 'No accepted evidence source listed'}</li>
+                  <li key={`${entry.decision_id || 'decision'}-technical-${index}`}>Policy: {policyLabel(entry.policy_id)} · version {technicalFactLabel(entry.policy_version)} · {prescriptionEvidence(entry)}</li>
                 ))}
               </ul></div>
             )}
@@ -654,10 +667,11 @@ export default function ForgedDayView({
   const renderRun = () => {
     if (!runSession) return null
     const outdoor = runFacts(runSession)
+    // Keep the original Outdoor strings for watch delivery below.
     const f = view ? {
       ...outdoor, ...view,
       distance: treadmillDistance(runSession.distanceMiles, outdoor.distance, units),
-    } : outdoor
+    } : runSession.canonical ? { ...outdoor, steps: canonicalRunStructure(runSession.steps, units) } : outdoor
     const done = isDone(runSession)
     const watchWorkout = WatchWorkoutService.buildRunWorkout({
       day: dateLabel,
@@ -687,7 +701,7 @@ export default function ForgedDayView({
       <PaperSection title={canonicalTitle} tone="run" px={px}
         icon={<span className="forged-stamp forged-stamp--run" data-state={sessionState(runSession, completedSet)}><Footprints size={16} /></span>}>
         <p className="forged-must-do">Must do</p>
-        <CanonicalSessionTruth session={runSession} px={px} speedUnits={view && units} />
+        <CanonicalSessionTruth session={runSession} px={px} units={units} treadmill={Boolean(view)} />
         {secondaryTitle && <p className="forged-hand" style={{ fontSize: px(15), margin: '0 0 8px', fontWeight: 800 }}>{secondaryTitle}</p>}
         {isBenchmarkRun && (
           <p className="forged-hand forged-sec-red" style={{ fontSize: px(14), margin: '0 0 8px', fontWeight: 800 }}>

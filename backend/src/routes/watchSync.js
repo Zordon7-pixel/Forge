@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { measuredSplits } = require('../lib/adaptivePaceEvidence');
 const { v4: uuidv4 } = require('uuid');
 const { dbGet, dbAll, dbRun, withPlanningInputMutation } = require('../db');
 const auth = require('../middleware/auth');
@@ -224,6 +225,14 @@ async function ingestActivity(userId, payload = {}) {
   const duplicate = await findDuplicateActivity(userId, payload, mapped, activityName, now);
   if (duplicate) return duplicate;
   const watchSyncId = uuidv4();
+  const measured = measuredSplits(payload);
+  // Preserve old display-only laps. A rejected set of measurements must
+  // never become usable again by dropping the conflicting stream or flag.
+  const displayOnly = !measured.length && !measuredSplits({ pace_splits: payload.pace_splits }).length;
+  const garmin = displayOnly && !payload.downsampled && payload.raw_garmin_activity
+    ? measuredSplits(payload.raw_garmin_activity, 'garmin') : [];
+  const paceSplits = JSON.stringify(measured.length ? measured : garmin.length ? garmin
+    : displayOnly ? payload.pace_splits || [] : []);
   const syncUuid = normalizeSyncUuid(payload);
   const garminActivityId = normalizeGarminActivityId(payload);
 
@@ -243,7 +252,7 @@ async function ingestActivity(userId, payload = {}) {
     watchSyncId, userId,
     payload.activity_type || null, activityName, mapped.normalized, mapped.section,
     asNum(payload.distance_miles, 0), asNum(payload.duration_seconds, 0), asNum(payload.avg_pace),
-    JSON.stringify(payload.pace_splits || []),
+    paceSplits,
     asNum(payload.avg_heart_rate), asNum(payload.max_heart_rate), asNum(payload.min_heart_rate),
     JSON.stringify(payload.heart_rate_zones || []),
     asNum(payload.cadence_spm), asNum(payload.elevation_gain), asNum(payload.elevation_loss),
@@ -282,7 +291,7 @@ async function ingestActivity(userId, payload = {}) {
       watchSyncId, payload.activity_type || null, mapped.normalized,
       asNum(payload.avg_heart_rate), asNum(payload.max_heart_rate), asNum(payload.min_heart_rate), JSON.stringify(payload.heart_rate_zones || []),
       asNum(payload.cadence_spm), asNum(payload.elevation_gain), asNum(payload.elevation_loss), asNum(payload.avg_pace),
-      JSON.stringify(payload.pace_splits || []), asNum(payload.vo2_max), asNum(payload.training_effect_aerobic), asNum(payload.training_effect_anaerobic),
+      paceSplits, asNum(payload.vo2_max), asNum(payload.training_effect_aerobic), asNum(payload.training_effect_anaerobic),
       asNum(payload.recovery_time_hours), payload.surface_type || null, asNum(payload.temperature_f), asNum(payload.calories, 0),
       payload.treadmill_brand || null, payload.treadmill_model || null, activityStartAt(payload), activityEndAt(payload)
     ]);
@@ -366,6 +375,7 @@ router.post('/upload', auth, upload.single('file'), async (req, res) => {
         activity_type: String(type), activity_name: raw.name || raw.activity_name || filename.replace(/\.json$/i, ''),
         date: (raw.date || raw.start_date || new Date().toISOString()).slice(0, 10),
         distance_miles: Number(distanceMiles.toFixed(2)), duration_seconds: duration,
+        pace_splits: measuredSplits(raw, 'garmin'),
         avg_heart_rate: Number(raw.avg_heart_rate || raw.hr_avg || 0) || null,
         cadence_spm: Number(raw.cadence || raw.avg_cadence || 0) || null,
         calories: Number(raw.calories || 0) || null, watch_mode: 'file-upload',

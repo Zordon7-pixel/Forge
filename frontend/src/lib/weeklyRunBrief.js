@@ -289,8 +289,45 @@ function dayPurpose(day, session) {
   ).trim()
 }
 
-export function canonicalTargetValue(target = {}) {
+// Adaptive pace sources carry the resolver level. Older stored steps and
+// callers building watch instructions retain their original rendering.
+export function isPaceSource(entry) {
+  return Number.isInteger(entry?.authority_level) && entry.authority_level > 0
+    && Array.isArray(entry.canonical_units) && entry.canonical_units.includes('s/km')
+    && Array.isArray(entry.source_evidence_ids) && entry.source_evidence_ids.length > 0
+}
+
+export function paceSourceLabel(entry) {
+  return `Pace · Level ${entry.authority_level} · Evidence IDs: ${entry.source_evidence_ids.join(', ')}`
+}
+
+export function paceUnitsForStep(step, units) {
+  return units && Array.isArray(step?.provenance) && step.provenance.some(isPaceSource) ? units : undefined
+}
+
+function paceRange(range, units) {
+  const { minimum, maximum } = range || {}
+  if (![minimum, maximum].every(value => Number.isSafeInteger(value) && value > 0)) return ''
+  const metric = units === 'metric'
+  const clock = value => {
+    const seconds = Math.round(value * (metric ? 1 : 1.609344))
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+  }
+  const fast = clock(Math.min(minimum, maximum))
+  const slow = clock(Math.max(minimum, maximum))
+  return `${fast === slow ? fast : `${fast}–${slow}`}/${metric ? 'km' : 'mi'}`
+}
+
+export function canonicalTargetValue(target = {}, units) {
   if (!target || typeof target !== 'object') return ''
+  if (units === 'metric' || units === 'imperial') {
+    // Put effort before the guide regardless of serialized key order.
+    const { pace_range_s_per_km, reference_pace_range_s_per_km, ...other } = target
+    const pace = paceRange(pace_range_s_per_km, units)
+    const guide = paceRange(reference_pace_range_s_per_km, units)
+    return [canonicalTargetValue(other), pace && `Pace: ${pace}`, guide && `Reference pace (guide only): ${guide}`]
+      .filter(Boolean).join(' · ')
+  }
   return Object.entries(target).map(([key, value]) => {
     if (value === null || value === undefined || value === '') return ''
     if (['duration_s', 'rest_s'].includes(key) && Number.isFinite(value) && value >= 0) {
@@ -309,26 +346,29 @@ export function canonicalTargetValue(target = {}) {
   }).filter(Boolean).join(' · ')
 }
 
-export function canonicalRunStructure(steps = []) {
+export function canonicalRunStructure(steps = [], units) {
   if (!Array.isArray(steps)) return []
   return steps.flatMap(step => {
     if (!step || typeof step !== 'object') return []
     const target = step.target || {}
+    const paceUnits = paceUnitsForStep(step, units)
     const seconds = Number.isFinite(target.duration_s) && target.duration_s > 0 ? target.duration_s : null
     const duration = seconds === null ? '' : seconds % 60 === 0 ? `${seconds / 60} min` : `${Math.floor(seconds / 60)} min ${seconds % 60} sec`
+    const keys = ['rpe_range', 'pace_range_s_per_km', 'heart_rate_range_bpm', 'rest_s']
+    if (paceUnits) keys.push('reference_pace_range_s_per_km')
+    const fields = Object.fromEntries(keys.filter(key => Object.hasOwn(target, key)).map(key => [key, target[key]]))
     const details = [duration, Number.isFinite(target.distance_m) && target.distance_m > 0 ? `${target.distance_m} m` : '',
-      canonicalTargetValue(Object.fromEntries(['rpe_range', 'pace_range_s_per_km', 'heart_rate_range_bpm', 'rest_s']
-        .filter(key => Object.hasOwn(target, key)).map(key => [key, target[key]])))].filter(Boolean)
+      canonicalTargetValue(fields, paceUnits)].filter(Boolean)
     const type = ({ run: 'Run', recovery: 'Recovery', warmup: 'Warm-up', cooldown: 'Cool-down', interval: 'Interval', repeat: 'Repeat' })[step.type] || 'Work'
     const repeat = Number.isInteger(step.repeat_count) && step.repeat_count > 0 ? ` × ${step.repeat_count}` : ''
-    return [[`${type}${repeat}`, ...details].join(' · '), ...canonicalRunStructure(step.children)]
+    return [[`${type}${repeat}`, ...details].join(' · '), ...canonicalRunStructure(step.children, units)]
   })
 }
 
-function canonicalTargets(session) {
+function canonicalTargets(session, units) {
   if (!session?.canonical || !Array.isArray(session.steps)) return ''
   const walk = (steps) => steps.flatMap((step) => [
-    canonicalTargetValue(step?.target),
+    canonicalTargetValue(step?.target, paceUnitsForStep(step, units)),
     ...(Array.isArray(step?.children) ? walk(step.children) : []),
   ]).filter(Boolean)
   return walk(session.steps).join(' · ')
@@ -424,6 +464,7 @@ function mixLabel(counts) {
 
 export function buildWeeklyRunBrief({
   week,
+  units,
   completedSet = new Set(),
   todayISO = '',
   gear = { available: true, shoes: [] },
@@ -467,7 +508,7 @@ export function buildWeeklyRunBrief({
       mission: dayPurpose(day, session),
       footwear,
       hrTarget: session?.canonical ? null : session?.kind === 'run' ? trustedHrTarget(session, hrContext) : null,
-      effortTarget: session?.canonical ? canonicalTargets(session) : session?.kind === 'run' ? String(
+      effortTarget: session?.canonical ? canonicalTargets(session, units) : session?.kind === 'run' ? String(
         session?.prescription?.pace_target
           || session?.prescription?.pace
           || session?.prescription?.intensity

@@ -9,6 +9,8 @@ import {
 } from '../lib/planCandidateReview'
 import { candidateFeasibilityCanApply } from '../lib/planCandidateFeasibility'
 
+import { useUnits } from '../context/UnitsContext'
+import { isPaceSource, paceSourceLabel } from '../lib/weeklyRunBrief'
 import { adaptivePreviewSessions, previewLabel, previewSteps } from '../lib/adaptivePreviewView'
 
 function candidatePlan(preview = {}) {
@@ -60,6 +62,7 @@ function displayDate(value) {
 }
 
 export default function PlanCandidateDecisionSheet() {
+  const { units } = useUnits()
   const navigate = useNavigate()
   const dialogRef = useRef(null)
   const resolverRef = useRef(null)
@@ -182,7 +185,12 @@ export default function PlanCandidateDecisionSheet() {
               {sessions.map(session => <article key={session.session_id} className="mt-4 text-sm">
                 <p className="font-bold">{displayDate(session.scheduled_local_date)} · {previewLabel(session.role, 'Training session')}</p>
                 <p>{String(session.title || '').includes('_') ? 'Planned training' : session.title}</p>
-                <ul className="mt-2 space-y-1">{previewSteps(session.steps).map((step, index) => <li key={index}>{step}</li>)}</ul>
+                <ul className="mt-2 space-y-1">{previewSteps(session.steps, 0, units).map((step, index) => <li key={index}>{step}</li>)}</ul>
+                {session.target_provenance.filter(isPaceSource).map((entry, index) => (
+                  <p key={index} className="mt-2" style={{ overflowWrap: 'anywhere' }}>
+                    <strong>Prescription sources</strong> · {paceSourceLabel(entry)}
+                  </p>
+                ))}
                 <p className="mt-2" style={{ color: 'var(--text-muted)' }}>{previewLabel(session.purpose_reason_codes?.[0])}</p>
               </article>)}
             </> : <p className="mt-2 text-sm">This preview is unavailable or out of date. Generate a fresh preview to review its sessions. Your current plan stays unchanged.</p>}

@@ -2,6 +2,7 @@ import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 import { adaptivePreviewPublicFixture, adaptivePreviewNow } from '../fixtures/adaptivePreviewPublic.mjs'
+import canonicalWorkout from '../../../backend/src/lib/canonicalWorkout.js'
 import { watchRunPlan } from '../fixtures/watchRun.mjs'
 import {
   createQaToken,
@@ -3858,6 +3859,56 @@ test('planned run display switches speeds locally and resets for another schedul
   expect(state.requests.filter(r => r.method !== 'GET' && /^\/api\/(plans|users\/settings)/.test(r.pathname))).toEqual([])
   assertCleanApiAndRuntime(state, errors)
 })
+
+for (const units of ['metric', 'imperial']) {
+  test(`adaptive pace guide uses ${units} settings and keeps its sources on the Plan day`, async ({ page }) => {
+    const errors = collectRuntimeErrors(page)
+    const fixture = watchRunPlan({ dateISO: today, day: todayDay })
+    const base = fixture.surface_manifest.sessions[0]
+    const steps = structuredClone(base.steps)
+    const work = steps.find(step => step.step_role === 'WORK')
+    work.target.reference_pace_range_s_per_km = { minimum: 300, maximum: 320 }
+    work.provenance.push({
+      ...work.provenance[0], canonical_units: ['s/km'], authority_level: 2,
+      source_evidence_ids: ['run-0', 'run-1', 'run-2'], policy_id: 'target-policy-v1',
+      derived_athlete_state_field: 'completed_sessions.canonical_work_segment_pace',
+    })
+    const run = canonicalWorkout.buildCanonicalSession({ ...base, steps })
+    fixture.surface_manifest.sessions = [run]
+    fixture.plan.plan_data.weeks[0].days[0].sessions = [run]
+    const state = await installAuthenticatedApi(page, { responses: [
+      ['GET /api/users/settings', { units }],
+      ['GET /api/plans/my', fixture],
+      ['GET /api/plans/today', { ...fixture, ...executionWith({ run }) }],
+    ] })
+    await page.goto('/plan')
+    await page.locator('.forged-mission-card').click()
+    const metric = units === 'metric'
+    const outdoor = 'RPE: 3–4 · Reference pace (guide only): ' + (metric ? '5:00–5:20/km' : '8:03–8:35/mi')
+    const speed = useMetric => 'RPE: 3–4 · Reference speed (guide only): ' + (useMetric ? '11.3–12.0 km/h' : '7.0–7.4 mph')
+    const button = name => page.getByRole('button', { name, exact: true })
+    const facts = page.getByRole('group', { name: 'Session essentials' })
+    const structure = page.getByText('Structure', { exact: true }).locator('..').getByRole('list')
+    await expect(facts).toContainText(outdoor)
+    await expect(structure).toContainText(outdoor)
+    const details = page.locator('.forged-day-brief details').first()
+    await details.locator('summary').first().click()
+    const sources = details.getByText('Prescription sources', { exact: true }).locator('..')
+    await expect(sources).toBeVisible()
+    await expect(sources).toContainText('Level 2 · Evidence IDs: run-0, run-1, run-2')
+    await button('Treadmill').click()
+    await expect(facts).toContainText(speed(metric))
+    await expect(structure).toContainText(speed(metric))
+    await button(metric ? 'mph' : 'km/h').click()
+    await expect(structure).toContainText(speed(!metric))
+    await expect(details).toContainText(speed(!metric))
+    await button('Outdoor').click()
+    await expect(facts).toContainText(outdoor)
+    await expect(structure).toContainText(outdoor)
+    expect(state.requests.filter(r => r.method !== 'GET' && /^\/api\/(plans|users\/settings)/.test(r.pathname))).toEqual([])
+    assertCleanApiAndRuntime(state, errors)
+  })
+}
 
 test('accepted Plan day displays canonical treadmill repeats and keeps structured watch export', async ({ page }, testInfo) => {
   const errors = collectRuntimeErrors(page)

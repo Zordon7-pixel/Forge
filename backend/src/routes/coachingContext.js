@@ -112,7 +112,8 @@ async function readSources(owner, chain, today, asOf) {
   const receiptLiftId = measuredReceipts.rows.find(r => r.activity_kind === 'lift')?.activity_id || '';
   const runs = await dbAll(`SELECT id,user_id,date,type,distance_miles,duration_seconds,avg_heart_rate,max_heart_rate,cadence_spm,
       pace_avg,health_source,health_source_workout_id,health_start_at,health_end_at,watch_sync_id,watch_mode,
-      watch_activity_type,watch_normalized_type,created_at,plan_session_id,shoe_id,
+      watch_activity_type,watch_normalized_type,created_at,plan_session_id,shoe_id,treadmill_speed,
+      ${bounded('pace_splits', 32768)},${bounded('run_surface', 80)},${bounded('surface', 80)},${bounded('detected_surface_type', 80)},
       ${bounded('planned_session_json', 32768)},${bounded('heart_rate_zones', 32768)},${bounded('workout_metrics_json', 32768)}
     FROM runs WHERE user_id=? AND ((date>=? AND date<=?) OR plan_session_id=? OR id=?)
     ORDER BY date,created_at,id LIMIT 513`, [owner, addDays(today, -57), today, sessionId, receiptRunId]);

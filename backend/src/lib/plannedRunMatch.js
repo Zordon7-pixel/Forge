@@ -51,10 +51,12 @@ function boundedList(value, maxItems = 20) {
 function plannedRunSnapshot(session, date, planId = null) {
   const distanceMiles = boundedPositive(session.distance_miles ?? session.distanceMiles ?? session.distance ?? session.miles, 500);
   const durationMinutes = boundedPositive(session.duration_min ?? session.durationMinutes ?? session.duration_minutes ?? session.minutes, 1440);
-  const sessionId = boundedText(session.id, 120);
+  const sessionId = boundedText(session.session_id ?? session.id, 120);
   return {
     schemaVersion: 1,
     matchSource: 'scheduled_date',
+    ...(session.workout_family ? { workout_family: session.workout_family,
+      pace_structure: require('./adaptivePaceEvidence').paceStructure(session) } : {}),
     planId: boundedText(planId, 120),
     sessionId,
     date,

@@ -178,7 +178,7 @@ function travelWorkoutForDisplay(workout) {
   }
 }
 
-function normalizeSteps(value) {
+function normalizeSteps(value, units) {
   let steps = value
   if (typeof value === 'string') {
     try {
@@ -193,7 +193,7 @@ function normalizeSteps(value) {
     // Canonical prescriptions contain step objects, not React text children.
     // Use the same target/ repeat representation as the weekly run brief.
     if (step && typeof step === 'object' && typeof step.type === 'string') {
-      return canonicalRunStructure([step])
+      return canonicalRunStructure([step], units)
     }
     return ['Workout step unavailable. Review the full workout in Plan.']
   })
@@ -277,7 +277,7 @@ function WorkoutWatchModal({ workout, original, source, surface, view, onClose }
             {workout.typeLabel}
           </span>
           <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>Distance:</strong> {workout.distanceLabel}</div>
-          {workout.pace && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>{view ? 'Target' : 'Pace'}:</strong> {workout.pace}</div>}
+          {workout.pace && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>{view?.hasGuide ? 'Effort and guide' : view ? 'Target' : 'Pace'}:</strong> {workout.pace}</div>}
           {workout.zone && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>Target:</strong> {workout.zone} · {workout.intensity}</div>}
           {workout.durationLabel && <div className="text-sm mb-1" style={{ color: 'var(--text-primary)' }}><strong>Est. time:</strong> {workout.durationLabel}</div>}
           {workout.description && <div className="text-sm" style={{ color: 'var(--text-muted)' }}>{workout.description}</div>}
@@ -310,7 +310,7 @@ function ScheduledSessionDetails({ session }) {
   const presentation = useRunPresentation(session)
   const { view, units } = presentation
   const structure = view ? view.allSteps : [session.warmup, session.steps || session.structure, session.cooldown]
-    .flatMap(value => isRun ? normalizeSteps(value) : Array.isArray(value) ? value : [])
+    .flatMap(value => isRun ? normalizeSteps(value, units) : Array.isArray(value) ? value : [])
   const miles = Number(session.distance_miles)
   const distanceLabel = `${miles.toFixed(1)} mi`
   const pace = view ? view.pace : session.pace_target
@@ -326,7 +326,7 @@ function ScheduledSessionDetails({ session }) {
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--text-primary)' }}>
         {miles > 0 && <span><strong>{view ? treadmillDistance(miles, distanceLabel, units) : distanceLabel}</strong></span>}
         {Number(session.duration_min) > 0 && <span><strong>{Number(session.duration_min)} min</strong></span>}
-        {pace && <span>{view ? 'Target' : 'Pace'}: <strong>{pace}</strong></span>}
+        {pace && <span>{view?.hasGuide ? 'Effort and guide' : view ? 'Target' : 'Pace'}: <strong>{pace}</strong></span>}
         {session.target_zone && <span>Zone: <strong>{session.target_zone}</strong></span>}
         {session.intensity && <span>Intensity: <strong>{session.intensity}</strong></span>}
         {!isRun && session.focus && <span>Focus: <strong>{session.focus}</strong></span>}
@@ -512,7 +512,9 @@ export default function LogRun() {
     intensity: view.authoritative ? runDetail.source.intensity : todayWorkout.intensity,
     description: view.description,
     progression: view.progression,
-  } : todayWorkout
+  } : todayWorkout && Number(runDetail.source?.canonical_workout_schema_version) === 1 && runDetail.source.steps?.length
+    ? { ...todayWorkout, steps: normalizeSteps(runDetail.source.steps, units) }
+    : todayWorkout
   const todayCoachingIsAi = runBriefIsAi || Boolean(todayWorkout?.aiReason)
   const monthView = useMemo(
     () => planSchedule ? calendarMonthView(planSchedule, monthCursor, { todayISO: localDateISO() }) : null,
@@ -1231,7 +1233,7 @@ export default function LogRun() {
                 <RunPresentationToggle {...presentation} />
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <div className="rounded-xl p-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
-                    <p className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>{view ? 'Treadmill target' : 'Target pace'}</p>
+                    <p className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>{view?.hasGuide ? 'Effort and guide' : view ? 'Treadmill target' : 'Target pace'}</p>
                     <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{displayedWorkout.pace || '--'}</p>
                   </div>
                   <div className="rounded-xl p-3" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>

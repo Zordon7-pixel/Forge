@@ -1,3 +1,4 @@
+import { canonicalTargetValue, paceUnitsForStep } from './weeklyRunBrief.js'
 import { validateSurfaceManifest } from './dailyExecutionCore.js'
 
 const hash = value => String(value || '').replace(/^sha256:/, '')
@@ -50,8 +51,10 @@ export function adaptivePreviewSessions(preview, now = Date.now()) {
 
 const targetLabels = { sets: 'Sets', repetitions: 'Repetitions', load_kg: 'Load (kg)',
   rpe_range: 'Effort (RPE)', pace_range_s_per_km: 'Pace (seconds/km)', heart_rate_range_bpm: 'Heart rate (bpm)' }
-function canonicalTargetValue(target = {}) {
-  return Object.entries(target || {}).flatMap(([key, value]) => {
+function previewTarget(step, units) {
+  const paceUnits = paceUnitsForStep(step, units)
+  const { pace_range_s_per_km, reference_pace_range_s_per_km, ...other } = step.target || {}
+  const fields = Object.entries(paceUnits ? other : step.target || {}).flatMap(([key, value]) => {
     if (['duration_s', 'rest_s'].includes(key) && Number.isFinite(value))
       return [`${key === 'rest_s' ? 'Rest: ' : ''}${Math.floor(value / 60)} min${value % 60 ? ` ${value % 60} sec` : ''}`]
     if (key === 'distance_m' && Number.isFinite(value)) return [`${value} m`]
@@ -60,13 +63,16 @@ function canonicalTargetValue(target = {}) {
     if (Number.isFinite(value?.minimum) && Number.isFinite(value?.maximum))
       return [`${targetLabels[key]}: ${value.minimum}–${value.maximum}`]
     return []
-  }).join(' · ')
+  })
+  if (paceUnits) fields.push(canonicalTargetValue({ pace_range_s_per_km, reference_pace_range_s_per_km }, paceUnits))
+  return fields.filter(Boolean).join(' · ')
 }
 
-export function previewSteps(steps = [], depth = 0) {
+export function previewSteps(steps = [], depth = 0, units) {
   if (depth > 8) return []
-  return steps.flatMap(step => [
-    `${previewLabel(step.type, 'Training step')}${step.repeat_count ? ` × ${step.repeat_count}` : ''}${canonicalTargetValue(step.target) ? ` · ${canonicalTargetValue(step.target)}` : ''}`,
-    ...previewSteps(step.children || [], depth + 1),
-  ])
+  return steps.flatMap(step => {
+    const target = previewTarget(step, units)
+    const title = previewLabel(step.type, 'Training step') + (step.repeat_count ? ` × ${step.repeat_count}` : '')
+    return [[title, target].filter(Boolean).join(' · '), ...previewSteps(step.children || [], depth + 1, units)]
+  })
 }
