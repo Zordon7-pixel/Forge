@@ -21,7 +21,8 @@ import { fetchDailyExecution, recommendationFromExecution, localDateISO } from '
 import { formatGroupRunDate, upcomingGroupRun } from '../lib/groupRuns'
 import { resolveReadiness } from '../lib/truthConsistency'
 import { HEALTH_SYNC_RESULT_EVENT, shouldRefreshPageForHealthSyncEvent, subscribeActivityDataChanged } from '../lib/healthSync'
-import { getAuthSession, isAuthSessionCurrent } from '../lib/tokenStore'
+import { getAuthSession, isAuthSessionCurrent, subscribeAuthSession } from '../lib/tokenStore'
+import { consumeOnboardingNotice } from '../lib/onboardingHandoff'
 import { isRunningActivity } from '../lib/activityType'
 import { combineRecentActivity } from '../lib/recentActivity'
 import TravelTrainingPrompt from '../components/TravelTrainingPrompt'
@@ -256,6 +257,31 @@ function HybridMilestoneCelebration({ milestone, onDismiss }) {
         }
       `}</style>
     </div>
+  )
+}
+
+function PlanEmptyState({ execution }) {
+  const navigate = useNavigate()
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    const message = consumeOnboardingNotice()
+    if (message) setNotice(message)
+    return subscribeAuthSession(() => setNotice(''))
+  }, [])
+
+  const noPlan = execution?.hasPlan === false && execution.hasDay === false
+    && execution.date === localDateISO() && execution.surface?.status !== 'blocked'
+  if (execution?.hasPlan || (!noPlan && !notice)) return null
+  return (
+    <section className="card-hero p-4" aria-label="Training plan">
+      {notice && <p role="status" className="text-sm font-semibold">{notice}</p>}
+      {noPlan && <h2 className="text-lg font-bold">No active plan</h2>}
+      <button type="button" onClick={() => navigate('/log-run?tab=manual')}
+        className="pressable mt-3 min-h-11 rounded-xl px-4 py-2 text-sm font-bold"
+        style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>
+        Log a run
+      </button>
+    </section>
   )
 }
 
@@ -749,6 +775,7 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-4">
+      <PlanEmptyState execution={execution} />
       {showSyncedFlash && (
         <div className="rounded-xl p-2 text-sm font-semibold" style={{ background: 'rgba(34,197,94,0.18)', border: '1px solid rgba(34,197,94,0.45)', color: '#16a34a' }}>
           Synced!

@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import api from '../lib/api'
+import { getAuthenticatedUserId, getUser } from '../lib/auth'
+import { onboardingPlanFailure, rememberOnboardingNotice } from '../lib/onboardingHandoff'
 import { previewAndApplyPlan } from '../lib/planCandidates'
 import { isPlanCandidateReviewCancelled } from '../lib/planCandidateReview'
 import HealthService from '../services/HealthService'
-import { consumePostAuthRedirect, setToken } from '../lib/tokenStore'
+import { consumePostAuthRedirect, getAuthSession, isAuthSessionCurrent, setToken } from '../lib/tokenStore'
 import { healthSyncFailureMessage, healthSyncNotice } from '../lib/healthSync'
 
 const personalityOptions = [
@@ -21,7 +23,12 @@ function isNativeRuntime() {
 
 export default function Onboarding() {
   const [step, setStep] = useState(1)
-  const [saving, setSaving] = useState(false)
+  const [athleteId] = useState(() => getAuthenticatedUserId())
+  const submitting = useRef(false)
+  const [savingMessage, setSavingMessage] = useState('')
+  const saving = Boolean(savingMessage)
+  const [savedProfile, setSavedProfile] = useState(null)
+  const [applyFailed, setApplyFailed] = useState(false)
   const [healthSyncing, setHealthSyncing] = useState(false)
   const [healthNotice, setHealthNotice] = useState('')
   const [error, setError] = useState('')
@@ -34,7 +41,10 @@ export default function Onboarding() {
 
   const progress = useMemo(() => `${(step / TOTAL_STEPS) * 100}%`, [step])
   const next = () => setStep(s => Math.min(TOTAL_STEPS, s + 1))
-  const back = () => setStep(s => Math.max(1, s - 1))
+  const back = () => {
+    setError('')
+    setStep(s => Math.max(1, s - 1))
+  }
   const update = (key, value) => setForm(prev => ({ ...prev, [key]: value }))
 
   const syncAppleHealth = async () => {
@@ -50,33 +60,88 @@ export default function Onboarding() {
     }
   }
 
-  const submit = async () => {
-    setError(''); setSaving(true)
-    if (!form.age || form.age < 10 || form.age > 100) return setError('Please enter a valid age.'), setSaving(false)
-    if (!form.weightLbs || form.weightLbs < 50 || form.weightLbs > 500) return setError('Please enter a valid weight.'), setSaving(false)
+  const profile = {
+    age: Number(form.age),
+    weight_lbs: Number(form.weightLbs),
+    height_ft: Number(form.heightFt),
+    height_in: Number(form.heightIn),
+    weekly_miles: Number(form.weeklyMiles),
+    fitness_level: form.fitnessLevel,
+    primary_goal: form.primaryGoal,
+    injury_status: form.injuryStatus,
+    injury_detail: form.injuryDetail,
+    coach_personality: form.coachPersonality,
+    schedule_type: scheduleType,
+    lifestyle,
+    preferred_workout_time: preferredWorkoutTime,
+    missed_workout_pref: missedWorkoutPref
+  }
+  const profileKey = JSON.stringify(profile)
+  const profileSaved = savedProfile === profileKey
 
+  const submit = async () => {
+    if (submitting.current || (applyFailed && profileSaved)) return
+    if (!form.age || form.age < 10 || form.age > 100) {
+      setStep(1)
+      return setError('Please enter a valid age.')
+    }
+    if (!form.weightLbs || form.weightLbs < 50 || form.weightLbs > 500) {
+      setStep(1)
+      return setError('Please enter a valid weight.')
+    }
+    submitting.current = true
+    setError('')
+    let session = getAuthSession()
+    const current = () => isAuthSessionCurrent(session) && athleteId && getAuthenticatedUserId() === athleteId
+    const accountError = 'Your sign-in changed. Reload before trying again.'
+    const fail = message => {
+      setError(message)
+      submitting.current = false
+      setSavingMessage('')
+    }
+
+    if (!current()) return fail(accountError)
+    if (!profileSaved) {
+      setSavingMessage('Saving your profile...')
+      try {
+        const { data } = await api.put('/auth/me/profile', profile, { forgeAuthSession: session })
+        if (!current()) return fail(accountError)
+        if (!data?.token) return fail('Could not refresh your sign-in. Please try again.')
+        // PrivateRoute needs the refreshed onboarded claim before leaving this page.
+        setToken(data.token)
+        session = getAuthSession()
+        if (!current() || !getUser()?.onboarded) return fail(accountError)
+        setSavedProfile(profileKey)
+        setApplyFailed(false)
+      } catch (err) {
+        return fail(err?.response?.data?.error || 'Could not save your profile. Please try again.')
+      }
+    }
+
+    setSavingMessage('Building your plan...')
     try {
-      const { data } = await api.put('/auth/me/profile', {
-        age: Number(form.age), weight_lbs: Number(form.weightLbs), height_ft: Number(form.heightFt), height_in: Number(form.heightIn), weekly_miles: Number(form.weeklyMiles),
-        fitness_level: form.fitnessLevel, primary_goal: form.primaryGoal, injury_status: form.injuryStatus, injury_detail: form.injuryDetail, coach_personality: form.coachPersonality,
-        schedule_type: scheduleType,
-        lifestyle,
-        preferred_workout_time: preferredWorkoutTime,
-        missed_workout_pref: missedWorkoutPref
-      })
-      // Save the new token (contains onboarded=1) — without this, PrivateRoute loops back to /onboarding
-      if (data?.token) setToken(data.token)
-      await previewAndApplyPlan('/plans/generate')
-      window.location.href = consumePostAuthRedirect() || '/'
+      await previewAndApplyPlan('/plans/generate', {}, { forgeAuthSession: session })
     } catch (err) {
+      if (!current()) return fail(accountError)
       if (isPlanCandidateReviewCancelled(err)) {
-        setError('Plan creation was canceled. Review your setup and try again when you are ready.')
-        setSaving(false)
+        return fail('Plan creation was canceled. Review your setup and try again when you are ready.')
+      }
+      const failure = onboardingPlanFailure(err)
+      if (failure === 'entitlement' || failure === 'setup') {
+        rememberOnboardingNotice(athleteId, failure)
+        consumePostAuthRedirect()
+        window.location.replace('/')
         return
       }
-      setError(err?.response?.data?.error || 'Could not finish onboarding. Please try again.')
-      setSaving(false)
+      // A lost apply response may already have an active plan. Don't generate again.
+      if (failure === 'apply') {
+        setApplyFailed(true)
+        return fail(err.response?.data?.error || 'We could not confirm that your plan was applied.')
+      }
+      return fail(err?.response?.data?.error || 'Could not finish onboarding. Please try again.')
     }
+    if (!current()) return fail(accountError)
+    window.location.href = consumePostAuthRedirect() || '/'
   }
 
   return (
@@ -267,12 +332,17 @@ export default function Onboarding() {
             </div>
           )}
 
-          {error && <p className="mt-4 text-sm" style={{ color: 'var(--accent)' }}>{error}</p>}
+          {error && <p role="alert" className="mt-4 text-sm" style={{ color: 'var(--accent)' }}>{error}</p>}
+          {step === TOTAL_STEPS && applyFailed && profileSaved && (
+            <p className="mt-2 text-sm">Check your dashboard before trying to create another plan.</p>
+          )}
 
           <div className="mt-6 flex items-center justify-between">
             <button type="button" onClick={back} disabled={step === 1 || saving} className="rounded-xl border px-4 py-2 disabled:opacity-40" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>Back</button>
             {step < TOTAL_STEPS ? (
               <button type="button" onClick={next} className="rounded-xl px-5 py-2 font-semibold" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>Next</button>
+            ) : applyFailed && profileSaved ? (
+              <a href="/" className="rounded-xl px-5 py-2 font-semibold" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>Check dashboard</a>
             ) : (
               <button type="button" onClick={submit} disabled={saving} className="rounded-xl px-5 py-2 font-semibold disabled:opacity-70" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>Finish</button>
             )}
@@ -283,7 +353,7 @@ export default function Onboarding() {
       {saving && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center" style={{ background: 'rgba(0,0,0,0.85)', color: 'var(--text-primary)' }}>
           <div className="mb-4 h-10 w-10 animate-spin rounded-full border-4 border-t-transparent" style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }} />
-          <p className="text-lg font-semibold">Building your plan...</p>
+          <p className="text-lg font-semibold">{savingMessage}</p>
         </div>
       )}
     </div>
