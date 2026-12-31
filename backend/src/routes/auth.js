@@ -589,6 +589,17 @@ router.get('/me/ai-usage', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: 'AI usage fetch failed' }); }
 });
 
+function isMissingOptionalExportTable(dataset, error) {
+  if (dataset.optionalTable !== true || !error) return false;
+  // A missing dependency of an existing provider table must still fail the export.
+  if (error.code === '42P01') {
+    return error.message === `relation "${dataset.table}" does not exist`;
+  }
+  if (error.code != null && error.code !== 'ERR_SQLITE_ERROR' && error.code !== 'SQLITE_ERROR') return false;
+  const missing = `no such table: ${dataset.table}`;
+  return error.message === missing || error.message === `SQLITE_ERROR: ${missing}`;
+}
+
 router.get('/me/export', auth, async (req, res) => {
   const userId = req.user.id;
   try {
@@ -606,7 +617,14 @@ router.get('/me/export', auth, async (req, res) => {
 
     const datasets = {};
     for (const dataset of ACCOUNT_EXPORT_TABLES) {
-      const rows = await dbAll(buildExportSql(dataset), [userId]);
+      const sql = buildExportSql(dataset);
+      let rows;
+      try {
+        rows = await dbAll(sql, [userId]);
+      } catch (error) {
+        if (!isMissingOptionalExportTable(dataset, error)) throw error;
+        rows = [];
+      }
       if (!Array.isArray(rows)) throw new Error('EXPORT_INCOMPLETE');
       datasets[dataset.key] = rows;
     }
