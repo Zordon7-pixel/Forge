@@ -591,14 +591,6 @@ router.get('/me/ai-usage', auth, async (req, res) => {
 
 router.get('/me/export', auth, async (req, res) => {
   const userId = req.user.id;
-  const safeAll = async (sql, params = [userId]) => {
-    try {
-      return await dbAll(sql, params);
-    } catch {
-      return [];
-    }
-  };
-
   try {
     const user = await dbGet(
       `SELECT id, name, email, onboarded, sex, age, weight_lbs, max_heart_rate,
@@ -611,6 +603,13 @@ router.get('/me/export', auth, async (req, res) => {
     );
 
     if (!user) return res.status(404).json({ error: 'Account not found' });
+
+    const datasets = {};
+    for (const dataset of ACCOUNT_EXPORT_TABLES) {
+      const rows = await dbAll(buildExportSql(dataset), [userId]);
+      if (!Array.isArray(rows)) throw new Error('EXPORT_INCOMPLETE');
+      datasets[dataset.key] = rows;
+    }
 
     const exportData = {
       exported_at: new Date().toISOString(),
@@ -630,17 +629,15 @@ router.get('/me/export', auth, async (req, res) => {
         ],
       },
       account: user,
+      ...datasets,
     };
-
-    for (const dataset of ACCOUNT_EXPORT_TABLES) {
-      exportData[dataset.key] = await safeAll(buildExportSql(dataset));
-    }
 
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Content-Disposition', `attachment; filename="forge-export-${new Date().toISOString().slice(0, 10)}.json"`);
     res.json(exportData);
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to export account data' });
+  } catch {
+    res.removeHeader?.('Content-Disposition');
+    res.status(503).json({ code: 'EXPORT_INCOMPLETE', error: "We couldn't finish your export. Try again." });
   }
 });
 

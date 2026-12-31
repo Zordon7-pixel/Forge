@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { useNavigate } from 'react-router'
 import { ChevronRight, Download, Moon, RefreshCw, Shield, Sun, Trash2, Watch } from 'lucide-react'
@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { useUnits } from '../context/UnitsContext'
 import { useTheme } from '../context/ThemeContext'
 import api from '../lib/api'
+import { createAccountExport } from '../lib/accountExport'
 import { parseGarminCSV, parseStravaCSV } from '../lib/healthImport'
 import { formatFreshness, GARMIN_BETA_PRESENTATION } from '../lib/deviceSourcePresentation'
 import WatchDeliveryService from '../services/WatchDeliveryService'
@@ -74,7 +75,9 @@ export default function Settings() {
   const [refreshingDevices, setRefreshingDevices] = useState(false)
   const [deviceNotice, setDeviceNotice] = useState(null)
   const [privacyNotice, setPrivacyNotice] = useState(null)
-  const [exporting, setExporting] = useState(false)
+  const [exportState, setExportState] = useState(null)
+  const exportController = useRef(null)
+  const exporting = Boolean(exportState?.exporting)
   const [deleting, setDeleting] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState('')
   const [deletePassword, setDeletePassword] = useState('')
@@ -355,26 +358,13 @@ export default function Settings() {
     }
   }
 
-  const handleExportData = async () => {
-    setExporting(true)
-    try {
-      const { data } = await api.get('/auth/me/export')
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `forge-export-${new Date().toISOString().slice(0, 10)}.json`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
-      setPrivacyNotice({ ok: true, text: 'Data export downloaded.' })
-    } catch (err) {
-      setPrivacyNotice({ ok: false, text: err?.response?.data?.error || 'Could not export data.' })
-    } finally {
-      setExporting(false)
-    }
-  }
+  useLayoutEffect(() => {
+    const controller = createAccountExport({ onChange: setExportState })
+    exportController.current = controller
+    return () => controller.dispose()
+  }, [])
+
+  const handleExportData = () => exportController.current.start()
 
   const handleSmartStartToggle = async () => {
     if (smartStartEnabled) {
@@ -699,6 +689,11 @@ export default function Settings() {
               <Download size={14} />
               {exporting ? 'Exporting...' : 'Export My Data'}
             </button>
+            {exportState?.text && (
+              <p role={exportState.ok ? 'status' : 'alert'} style={{ marginBottom: 0, fontSize: 13, color: exportState.ok ? 'var(--success)' : 'var(--danger)' }}>
+                {exportState.text}
+              </p>
+            )}
           </div>
         </div>
       </section>
