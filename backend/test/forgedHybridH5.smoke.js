@@ -195,20 +195,25 @@ assert(/requestedWeek < 1/.test(plansRoute), 'plan progress rejects week zero at
 section('completion is called ONLY on the success path (static)');
 // ActiveRun now hands durable saves to the recap route before syncing plan
 // progress. Assert the handoff starts only after an online ID or offline queue.
-const activeRunSave = activeRun.indexOf("const res = await api.post('/runs', payload)");
+const activeRunSave = activeRun.indexOf("const res = await api.post('/runs', payload, { forgeAuthSession: session })");
 const activeRunIdGuard = activeRun.indexOf('if (runId) {', activeRunSave);
 const activeRunOnlineHandoff = activeRun.indexOf('persistCompletionAndOpenRecap({', activeRunIdGuard);
 const activeRunSaveCatch = activeRun.indexOf("console.error('Failed to save run:'", activeRunOnlineHandoff);
-assert(activeRunSave < activeRunIdGuard && activeRunIdGuard < activeRunOnlineHandoff && activeRunOnlineHandoff < activeRunSaveCatch, 'ActiveRun online completion handoff starts only after the saved run returns an id');
-const activeRunQueuedSave = activeRun.indexOf("queueRequest('/api/runs', 'POST', payload)", activeRunSaveCatch);
-const activeRunOfflineHandoff = activeRun.indexOf('persistCompletionAndOpenRecap({', activeRunQueuedSave);
+assert(activeRunSave >= 0 && activeRunSave < activeRunIdGuard && activeRunIdGuard < activeRunOnlineHandoff && activeRunOnlineHandoff < activeRunSaveCatch, 'ActiveRun online completion handoff starts only after the saved run returns an id');
+const activeRunQueuedSave = activeRun.indexOf("await queueRequest('/api/runs', 'POST', payload, session)", activeRunSaveCatch);
+const activeRunOfflineHandoff = activeRun.indexOf('persistCompletionAndOpenRecap({', activeRunSaveCatch);
 assert(activeRunQueuedSave >= 0 && activeRunQueuedSave < activeRunOfflineHandoff, 'ActiveRun offline completion handoff starts only after the run request is queued');
 const activeRunHandoffHelper = activeRun.indexOf('const persistCompletionAndOpenRecap');
 assert(activeRunHandoffHelper < activeRun.indexOf('void syncPlanProgressAfterSave(runId, queued)', activeRunHandoffHelper), 'ActiveRun syncs plan progress from the durable completion handoff');
-// LogRun: online completion after setShowPostCheckIn(true); offline completion after queueRequest.
-assert(logRun.indexOf('setShowPostCheckIn(true)') < logRun.lastIndexOf('markSessionComplete'), 'LogRun online completion runs after the successful save');
-assert((logRun.match(/queueSessionComplete\(/g) || []).length >= 2, 'LogRun queues completion on both offline branches');
-assert((logRun.match(/queueSessionComplete\(/g) || []).length >= 3 && /isRetryableCompletionFailure/.test(logRun), 'LogRun queues retryable online completion failures');
+// LogRun shares the !runRes fallback for offline saves and network failures.
+const logRunFallback = logRun.indexOf('if (!runRes) {');
+const logRunQueuedSave = logRun.indexOf("await queueRequest('/api/runs', 'POST', runPayload, session)", logRunFallback);
+const logRunOfflineCompletion = logRun.indexOf('await queueSessionComplete(', logRunFallback);
+const logRunSaved = logRun.indexOf('const runId = runRes.data?.id');
+const logRunCompletion = logRun.indexOf('await markSessionComplete(');
+assert(logRunSaved >= 0 && logRunSaved < logRunCompletion, 'LogRun online completion runs after the successful save');
+assert(logRunFallback >= 0 && logRunFallback < logRunQueuedSave && logRunQueuedSave < logRunOfflineCompletion && logRunOfflineCompletion < logRunSaved, 'LogRun queues completion after the run in the shared offline fallback');
+assert(/if \(isAuthSessionCurrent\(session\) && isRetryableCompletionFailure\(completionErr\)\) \{\s*try \{\s*await queueSessionComplete\(/.test(logRun.slice(logRunCompletion)), 'LogRun queues retryable online completion failures');
 assert((activeRun.match(/queueSessionComplete\(/g) || []).length >= 2 && /isRetryableCompletionFailure/.test(activeRun), 'ActiveRun queues retryable online completion failures');
 // ActiveWorkout: completion only after the end PUT resolves, before summary nav.
 assert(activeWorkout.indexOf('/end`, {})') < activeWorkout.lastIndexOf('markSessionComplete') && activeWorkout.lastIndexOf('markSessionComplete') < activeWorkout.indexOf('navigate(`/workout/summary/'), 'ActiveWorkout completion sits between a successful end and the summary nav');
