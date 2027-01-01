@@ -261,7 +261,7 @@ try {
     }
     const date = '2026-09-28', identity = session()
     assert.deepEqual(await fetchDailyExecution(date, { forgeAuthSession: identity }), await fetchDailyExecution(date), 'optional request identity does not change coaching normalization')
-    assert.deepEqual(configs, [identity, undefined], 'other callers retain the existing unscoped default')
+    assert.deepEqual(configs, [identity, { token: identity.token, generation: identity.generation }], 'dispatch preserves explicit identity and captures the current auth session by default')
   }
   reset()
   {
