@@ -46,9 +46,29 @@ async function ensureProviderImportReceipts(query, dialect = 'postgres') {
   await query(sql);
 }
 
+async function ensureBillingWebhookEvents(query) {
+  await query(`CREATE TABLE IF NOT EXISTS billing_webhook_events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    effective_at BIGINT NOT NULL,
+    stripe_customer_id TEXT,
+    stripe_subscription_id TEXT,
+    object_id TEXT,
+    status TEXT,
+    ends_at TEXT,
+    outcome TEXT NOT NULL
+  )`);
+  await query(`CREATE INDEX IF NOT EXISTS billing_events_by_subscription
+    ON billing_webhook_events (stripe_subscription_id, effective_at DESC)`);
+  await query(`CREATE INDEX IF NOT EXISTS billing_events_by_creation
+    ON billing_webhook_events (stripe_customer_id, effective_at DESC)
+    WHERE event_type = 'customer.subscription.created'`);
+}
+
 async function runAlwaysMigrations() {
   await require('./index').withTransaction(async tx => {
     await tx.get('SELECT pg_advisory_xact_lock(73621002)');
+    await ensureBillingWebhookEvents(tx);
     await require('./plannedLegStore').installPlanningStore(tx);
     await require('./userRoutesStore').installUserRoutes(tx);
   }, { skipContextUserGuard: true });
@@ -743,4 +763,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { ensureProviderImportReceipts, ensureActivityMeasuredReceipts, ensureUniqueActiveUserPlanIndex, runMigrations, runAlwaysMigrations };
+module.exports = { ensureBillingWebhookEvents, ensureProviderImportReceipts, ensureActivityMeasuredReceipts, ensureUniqueActiveUserPlanIndex, runMigrations, runAlwaysMigrations };

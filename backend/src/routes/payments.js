@@ -2,6 +2,7 @@ const router = require('express').Router();
 const Stripe = require('stripe');
 const { dbGet, dbRun } = require('../db');
 const auth = require('../middleware/auth');
+const { billingWebhook } = require('../lib/billingEventProcessor');
 const { betaAccessEnabled } = require('../lib/betaAccess');
 
 function getStripeClient() {
@@ -17,45 +18,6 @@ function normalizePeriodEnd(unixTs) {
 
 function isProStatus(status) {
   return status === 'active' || status === 'trialing';
-}
-
-async function updateUserFromSubscriptionEvent(subscription) {
-  const customerId = typeof subscription.customer === 'string'
-    ? subscription.customer
-    : subscription.customer?.id;
-  const userId = subscription?.metadata?.user_id || null;
-  const status = subscription?.status || 'free';
-  const endsAt = normalizePeriodEnd(subscription?.current_period_end);
-  const subscriptionId = subscription?.id || null;
-  let updated = { changes: 0 };
-
-  if (customerId) {
-    updated = await dbRun(
-      `UPDATE users
-       SET stripe_customer_id = COALESCE(stripe_customer_id, ?),
-           stripe_subscription_id = ?,
-           subscription_status = ?,
-           subscription_ends_at = ?,
-           is_pro = ?
-       WHERE stripe_customer_id = ?
-         AND subscription_status IS DISTINCT FROM 'comp'`,
-      [customerId, subscriptionId, status, endsAt, isProStatus(status) ? 1 : 0, customerId]
-    );
-  }
-
-  if (updated.changes === 0 && userId) {
-    await dbRun(
-      `UPDATE users
-       SET stripe_customer_id = COALESCE(stripe_customer_id, ?),
-           stripe_subscription_id = ?,
-           subscription_status = ?,
-           subscription_ends_at = ?,
-           is_pro = ?
-       WHERE id = ?
-         AND subscription_status IS DISTINCT FROM 'comp'`,
-      [customerId || null, subscriptionId, status, endsAt, isProStatus(status) ? 1 : 0, userId]
-    );
-  }
 }
 
 // POST /api/payments/create-subscription-session
@@ -109,75 +71,7 @@ router.post('/create-subscription-session', auth, async (req, res) => {
 });
 
 // POST /api/payments/webhook
-router.post('/webhook', async (req, res) => {
-  try {
-    const stripe = getStripeClient();
-    if (!process.env.STRIPE_WEBHOOK_SECRET) {
-      return res.status(500).json({ error: 'STRIPE_WEBHOOK_SECRET is not configured' });
-    }
-
-    const signature = req.headers['stripe-signature'];
-    if (!signature) return res.status(400).json({ error: 'Missing Stripe signature' });
-
-    let event;
-    try {
-      event = stripe.webhooks.constructEvent(
-        req.body,
-        signature,
-        process.env.STRIPE_WEBHOOK_SECRET
-      );
-    } catch (err) {
-      return res.status(400).json({ error: `Webhook Error: ${err.message}` });
-    }
-
-    switch (event.type) {
-      case 'customer.subscription.created': {
-        await updateUserFromSubscriptionEvent(event.data.object);
-        break;
-      }
-      case 'customer.subscription.deleted': {
-        const sub = event.data.object;
-        const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
-        const endsAt = normalizePeriodEnd(sub?.ended_at || sub?.current_period_end);
-        await dbRun(
-          `UPDATE users
-           SET stripe_subscription_id = NULL,
-               subscription_status = 'free',
-               subscription_ends_at = ?,
-               is_pro = 0
-           WHERE (stripe_subscription_id = ? OR stripe_customer_id = ?)
-             AND subscription_status IS DISTINCT FROM 'comp'`,
-          [endsAt, sub.id, customerId || null]
-        );
-        break;
-      }
-      case 'invoice.payment_failed': {
-        const invoice = event.data.object;
-        const customerId = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
-        const subId = typeof invoice.subscription === 'string'
-          ? invoice.subscription
-          : invoice.subscription?.id;
-        await dbRun(
-          `UPDATE users
-           SET stripe_subscription_id = COALESCE(?, stripe_subscription_id),
-               subscription_status = 'past_due',
-               is_pro = 0
-           WHERE (stripe_customer_id = ? OR stripe_subscription_id = ?)
-             AND subscription_status IS DISTINCT FROM 'comp'`,
-          [subId || null, customerId || null, subId || null]
-        );
-        break;
-      }
-      default:
-        break;
-    }
-
-    res.json({ received: true });
-  } catch (err) {
-    console.error('[payments/webhook]', err.message);
-    res.status(500).json({ error: 'Webhook handler failed' });
-  }
-});
+router.post('/webhook', billingWebhook);
 
 // GET /api/payments/status
 router.get('/status', auth, async (req, res) => {
@@ -205,11 +99,11 @@ router.get('/status', auth, async (req, res) => {
 router.post('/cancel', auth, async (req, res) => {
   try {
     const user = await dbGet(
-      `SELECT stripe_subscription_id FROM users WHERE id = ?`,
+      `SELECT stripe_subscription_id, subscription_status FROM users WHERE id = ?`,
       [req.user.id]
     );
     if (!user) return res.status(404).json({ error: 'User not found' });
-    if (!user.stripe_subscription_id) {
+    if (!user.stripe_subscription_id || ['canceled', 'cancelled', 'incomplete_expired'].includes(user.subscription_status)) {
       return res.status(400).json({ error: 'No active subscription found' });
     }
 
@@ -217,18 +111,17 @@ router.post('/cancel', auth, async (req, res) => {
     const canceled = await stripe.subscriptions.cancel(user.stripe_subscription_id);
     await dbRun(
       `UPDATE users
-       SET stripe_subscription_id = NULL,
-           subscription_status = 'canceled',
+       SET subscription_status = 'cancelled',
            subscription_ends_at = ?,
            is_pro = 0
-       WHERE id = ?
+       WHERE id = ? AND stripe_subscription_id = ?
          AND subscription_status IS DISTINCT FROM 'comp'`,
-      [normalizePeriodEnd(canceled?.ended_at || canceled?.current_period_end), req.user.id]
+      [normalizePeriodEnd(canceled?.ended_at || canceled?.current_period_end), req.user.id, user.stripe_subscription_id]
     );
 
     res.json({
       ok: true,
-      subscription_status: 'canceled',
+      subscription_status: 'cancelled',
       subscription_ends_at: normalizePeriodEnd(canceled?.ended_at || canceled?.current_period_end)
     });
   } catch (err) {

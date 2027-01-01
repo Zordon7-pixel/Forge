@@ -2,6 +2,7 @@ const router = require('express').Router();
 const Stripe = require('stripe');
 const { dbGet, dbRun } = require('../db');
 const auth = require('../middleware/auth');
+const { billingWebhook } = require('../lib/billingEventProcessor');
 const { betaAccessEnabled } = require('../lib/betaAccess');
 
 // ── Pricing tiers ────────────────────────────────────────────────────────────
@@ -17,22 +18,9 @@ function getStripeClient() {
   return new Stripe(process.env.STRIPE_SECRET_KEY);
 }
 
-function toIsoFromUnix(unixTs) {
-  return unixTs ? new Date(unixTs * 1000).toISOString() : null;
-}
-
 function resolvePriceId(plan) {
   if (plan === 'annual') return process.env.STRIPE_ANNUAL_PRICE_ID || process.env.STRIPE_PRICE_ID;
   return process.env.STRIPE_MONTHLY_PRICE_ID || process.env.STRIPE_PRICE_ID;
-}
-
-function toSubscriptionStatus(stripeStatus, eventType) {
-  const normalized = String(stripeStatus || '').toLowerCase();
-  if (eventType === 'customer.subscription.deleted') return 'cancelled';
-  if (eventType === 'invoice.paid') return 'pro';
-  if (normalized === 'active' || normalized === 'trialing') return 'pro';
-  if (normalized === 'canceled' || normalized === 'unpaid' || normalized === 'past_due') return 'cancelled';
-  return 'free';
 }
 
 async function upsertCustomerId(user, stripe) {
@@ -42,30 +30,71 @@ async function upsertCustomerId(user, stripe) {
     email: user.email,
     name: user.name,
     metadata: { user_id: user.id },
-  });
+  }, { idempotencyKey: `customer:${user.id}` });
 
   await dbRun('UPDATE users SET stripe_customer_id = ? WHERE id = ?', [customer.id, user.id]);
   return customer.id;
 }
 
-async function applyStatusFromEvent({ customerId, subscriptionId, status, periodEnd }) {
-  await dbRun(
-    `UPDATE users
-     SET stripe_subscription_id = COALESCE(?, stripe_subscription_id),
-         subscription_status = ?,
-         subscription_ends_at = ?,
-         is_pro = ?
-     WHERE (stripe_customer_id = ? OR stripe_subscription_id = ?)
-       AND subscription_status IS DISTINCT FROM 'comp'`,
-    [
-      subscriptionId || null,
-      status,
-      periodEnd || null,
-      status === 'pro' ? 1 : 0,
-      customerId || null,
-      subscriptionId || null,
-    ]
+async function initializePaymentSheet({ stripe, user, customerId, priceId, plan }, res) {
+  const status = String(user.subscription_status || 'free').toLowerCase();
+  const previous = user.stripe_subscription_id;
+  const expand = ['latest_invoice.payment_intent'];
+  let subscription;
+  if (previous && ['free', 'incomplete'].includes(status)) {
+    subscription = await stripe.subscriptions.retrieve(previous, { expand });
+    const customer = subscription.customer?.id || subscription.customer;
+    const price = subscription.items?.data?.[0]?.price ?? subscription.items?.[0]?.price;
+    if (subscription.id !== previous || customer !== customerId || subscription.status !== 'incomplete' ||
+        subscription.metadata?.user_id !== user.id || (price?.id || price) !== priceId) {
+      return res.status(409).json({ error: 'Pending subscription could not be reconciled' });
+    }
+  } else {
+    subscription = await stripe.subscriptions.create({
+      customer: customerId,
+      items: [{ price: priceId }],
+      trial_period_days: 14,
+      payment_behavior: 'default_incomplete',
+      payment_settings: { save_default_payment_method: 'on_subscription' },
+      expand,
+      metadata: {
+        user_id: user.id,
+        plan: String(plan || 'monthly'),
+      },
+    }, { idempotencyKey: `native:${customerId}:${previous || 'initial'}` });
+
+    // Commit the identity before inspecting the intent or requesting a key.
+    // Never downgrade a subscription already advanced by a racing webhook.
+    const saved = await dbRun(
+      `UPDATE users
+       SET stripe_subscription_id = ?, subscription_status = 'incomplete',
+           subscription_ends_at = NULL, is_pro = 0
+       WHERE id = ? AND stripe_customer_id = ?
+         AND stripe_subscription_id IS NOT DISTINCT FROM ?
+         AND subscription_status IS NOT DISTINCT FROM ?`,
+      [subscription.id, user.id, customerId, previous, user.subscription_status]
+    );
+    if (!saved.changes) return res.status(409).json({ error: 'Subscription changed. Please retry.' });
+  }
+
+  const clientSecret = subscription?.latest_invoice?.payment_intent?.client_secret;
+  if (!clientSecret) {
+    return res.status(500).json({ error: 'Failed to initialize subscription payment' });
+  }
+
+  const ephemeralKey = await stripe.ephemeralKeys.create(
+    { customer: customerId },
+    { apiVersion: '2024-06-20' }
   );
+
+  return res.json({
+    paymentSheet: {
+      subscriptionId: subscription.id,
+      customerId,
+      customerEphemeralKeySecret: ephemeralKey.secret,
+      paymentIntentClientSecret: clientSecret,
+    },
+  });
 }
 
 // POST /api/stripe/create-subscription
@@ -85,51 +114,18 @@ router.post('/create-subscription', auth, async (req, res) => {
     );
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    if (String(user.subscription_status || '').toLowerCase() === 'pro') {
+    const status = String(user.subscription_status || 'free').toLowerCase();
+    if (['pro', 'active', 'trialing', 'agency'].includes(status)) {
       return res.status(400).json({ error: 'User already has a Pro subscription' });
+    }
+    if (usePaymentSheet && !['free', 'incomplete', 'cancelled', 'canceled', 'incomplete_expired'].includes(status)) {
+      return res.status(409).json({ error: 'Subscription cannot be initialized in its current state' });
     }
 
     const customerId = await upsertCustomerId(user, stripe);
 
     if (usePaymentSheet) {
-      const ephemeralKey = await stripe.ephemeralKeys.create(
-        { customer: customerId },
-        { apiVersion: '2024-06-20' }
-      );
-
-      const subscription = await stripe.subscriptions.create({
-        customer: customerId,
-        items: [{ price: priceId }],
-        trial_period_days: 14,
-        payment_behavior: 'default_incomplete',
-        payment_settings: { save_default_payment_method: 'on_subscription' },
-        expand: ['latest_invoice.payment_intent'],
-        metadata: {
-          user_id: user.id,
-          plan: String(plan || 'monthly'),
-        },
-      });
-
-      const clientSecret = subscription?.latest_invoice?.payment_intent?.client_secret;
-      if (!clientSecret) {
-        return res.status(500).json({ error: 'Failed to initialize subscription payment' });
-      }
-
-      await dbRun(
-        `UPDATE users
-         SET stripe_subscription_id = ?, subscription_status = 'free', is_pro = 0
-         WHERE id = ?`,
-        [subscription.id, user.id]
-      );
-
-      return res.json({
-        paymentSheet: {
-          subscriptionId: subscription.id,
-          customerId,
-          customerEphemeralKeySecret: ephemeralKey.secret,
-          paymentIntentClientSecret: clientSecret,
-        },
-      });
+      return await initializePaymentSheet({ stripe, user, customerId, priceId, plan }, res);
     }
 
     const appUrl = process.env.APP_URL || process.env.CORS_ORIGIN?.split(',')[0] || 'http://localhost:5173';
@@ -157,56 +153,7 @@ router.post('/create-subscription', auth, async (req, res) => {
 });
 
 // POST /api/stripe/webhook
-router.post('/webhook', async (req, res) => {
-  try {
-    if (!process.env.STRIPE_WEBHOOK_SECRET) {
-      return res.status(500).json({ error: 'STRIPE_WEBHOOK_SECRET is not configured' });
-    }
-
-    const stripe = getStripeClient();
-    const signature = req.headers['stripe-signature'];
-    if (!signature) return res.status(400).json({ error: 'Missing Stripe signature' });
-
-    let event;
-    try {
-      event = stripe.webhooks.constructEvent(req.body, signature, process.env.STRIPE_WEBHOOK_SECRET);
-    } catch (err) {
-      return res.status(400).json({ error: 'Webhook signature verification failed' });
-    }
-
-    if (event.type === 'customer.subscription.created' || event.type === 'customer.subscription.deleted') {
-      const sub = event.data.object;
-      const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
-      const nextStatus = toSubscriptionStatus(sub.status, event.type);
-      await applyStatusFromEvent({
-        customerId,
-        subscriptionId: sub.id,
-        status: nextStatus,
-        periodEnd: toIsoFromUnix(sub.current_period_end || sub.ended_at),
-      });
-    }
-
-    if (event.type === 'invoice.paid') {
-      const invoice = event.data.object;
-      const customerId = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
-      const subId = typeof invoice.subscription === 'string'
-        ? invoice.subscription
-        : invoice.subscription?.id;
-
-      await applyStatusFromEvent({
-        customerId,
-        subscriptionId: subId,
-        status: toSubscriptionStatus('active', 'invoice.paid'),
-        periodEnd: toIsoFromUnix(invoice.period_end),
-      });
-    }
-
-    return res.json({ received: true });
-  } catch (err) {
-    console.error('[stripe/webhook]', err.message);
-    return res.status(500).json({ error: 'Webhook handler failed' });
-  }
-});
+router.post('/webhook', billingWebhook);
 
 router.get('/status', auth, async (req, res) => {
   try {
@@ -265,4 +212,5 @@ router.get('/pricing', (req, res) => {
   });
 });
 
+router._test = { initializePaymentSheet };
 module.exports = router;
