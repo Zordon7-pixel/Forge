@@ -160,7 +160,7 @@ async function native() {
   verify('native', 'sub_pending', 'active', 1);
 }
 
-async function lateInvoiceAfterDeletion() {
+async function lateEventsAfterDeletion() {
   const owner = 'deleted_a';
   seed(owner, 'sub_deleted_a', 'active', 1);
   const { stripe_customer_id: customer, stripe_subscription_id: subscription } = saved(owner);
@@ -170,7 +170,14 @@ async function lateInvoiceAfterDeletion() {
   const original = event(owner, 'invoice.paid', 100, subscription, { amount_paid: 500 });
   await deliver(original);
   assert.equal(linked().length, 1, 'matched invoice retained before deletion');
+  const receipts = db.prepare(`SELECT stripe_customer_id, stripe_subscription_id, object_id
+    FROM billing_webhook_events WHERE event_id = ?`);
+  assert.deepEqual(receipts.all(original.id).map(row => row.object_id), [original.data.object.id]);
   const other = saved('b');
+  const otherReceipts = () => db.prepare(`SELECT * FROM billing_webhook_events
+    WHERE stripe_customer_id = ? ORDER BY event_id`).all(other.stripe_customer_id);
+  const before = otherReceipts();
+  assert.ok(before.length);
   // Exercise J08's real ledger purge while the owner still exists, then commit deletion.
   const [purge, params] = ACCOUNT_DELETE_QUERIES.find(([sql]) => sql.startsWith('DELETE FROM billing_webhook_events'));
   await fixture.exports.withTransaction(async tx => {
@@ -179,14 +186,35 @@ async function lateInvoiceAfterDeletion() {
   });
   assert.equal(saved(owner), undefined);
   assert.deepEqual(linked(), []);
+  assert.deepEqual(receipts.all(original.id), [], 'the original event must be purged before replay');
 
-  const late = event(owner, 'invoice.paid', 110, subscription, { amount_paid: 500 });
-  await deliver(late);
-  await deliver(late);
-  await deliver(original);
+  const types = [
+    'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
+    'invoice.paid', 'invoice.payment_succeeded', 'invoice.payment_failed', 'charge.refunded', 'refund.created',
+  ];
+  const late = types.map((type, i) => event(owner, type, 110 + i, subscription,
+    type === 'invoice.paid' ? { amount_paid: 500 } : {}));
+  const deliveries = [...late, original];
+  for (const message of deliveries) {
+    await deliver(message);
+    await deliver(message);
+  }
   assert.equal(saved(owner), undefined);
   assert.deepEqual(saved('b'), other);
-  assert.deepEqual(linked(), [], 'late and replayed invoices must not restore deleted billing identifiers');
+  assert.deepEqual(otherReceipts(), before);
+  assert.deepEqual(linked(), [], 'late and replayed events must not restore deleted billing identifiers');
+
+  // Look up by event ID so a partially minimized row cannot escape the check.
+  const retained = {};
+  for (const message of deliveries) {
+    const rows = receipts.all(message.id);
+    assert.equal(rows.length, 1, `${message.type} ${message.id} must be recorded exactly once`);
+    const label = message === original ? 'invoice.paid (replay)' : message.type;
+    for (const field of ['stripe_customer_id', 'stripe_subscription_id', 'object_id']) {
+      if (rows[0][field] !== null) retained[`${label} ${field}`] = rows[0][field];
+    }
+  }
+  assert.deepEqual(retained, {}, 'R3 unmatched receipts must have null customer, subscription and object IDs');
 }
 
 async function main() {
@@ -196,7 +224,7 @@ async function main() {
   await migrate();
   await rollback();
   await native();
-  await lateInvoiceAfterDeletion();
+  await lateEventsAfterDeletion();
   console.log('J09 BILLING OK (replay, ordering, terminal IDs, refunds, rollback, native retry)');
 }
 

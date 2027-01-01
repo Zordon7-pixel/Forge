@@ -4,6 +4,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 import api from '../src/lib/api.js'
 import { clearDeletedAccountData } from '../src/lib/auth.js'
+import { queueRequest } from '../src/lib/offlineQueue.js'
 import { getAuthSession, getToken, setToken } from '../src/lib/tokenStore.js'
 
 function storage() {
@@ -70,13 +71,54 @@ assert.equal(getToken(), null)
 assert.equal(warnings.length, 1)
 console.log('Account deletion smoke OK: rejected confirmation, cache completion, logout, session switch and storage failure.')
 
-test('F2 delayed private responses cannot recreate the API cache after cleanup', async t => {
+async function installWorker(t, fetch) {
   const listeners = new Map()
+  const work = []
+  const waitUntil = promise => work.push(promise)
+  const worker = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8')
+  const origin = 'https://forge.test'
+  const client = { id: 'settings', url: origin + '/settings', postMessage() {} }
+  const workouts = { id: 'workouts', url: origin + '/history', postMessage() {} }
+  vm.runInNewContext(worker, {
+    URL, Request, Response, caches, console, fetch, atob, indexedDB: globalThis.indexedDB,
+    self: {
+      location: { origin },
+      clients: { matchAll: async () => [client, workouts] },
+      addEventListener: (type, listener) => listeners.set(type, listener),
+    },
+  }, { filename: 'sw.js' })
+  // Route page messages (including any cleanup acknowledgement port) to the real worker.
+  const replies = []
+  const controller = {
+    postMessage(data, ports = []) {
+      const forwarded = ports.map(port => ({
+        postMessage(reply) {
+          replies.push(reply.type)
+          port.postMessage(reply)
+        },
+      }))
+      listeners.get('message')({ data, ports: forwarded, source: client, waitUntil })
+    },
+  }
+  navigator.serviceWorker = { controller, ready: Promise.resolve({ active: controller }) }
+  window.navigator = navigator
+  t.after(() => { delete navigator.serviceWorker })
+  const version = Promise.withResolvers()
+  controller.postMessage({ type: 'FORGE_GET_VERSION' }, [{ postMessage: version.resolve }])
+  assert.equal((await version.promise).type, 'FORGE_SW_VERSION')
+  function dispatch(request) {
+    let response
+    listeners.get('fetch')({ request, clientId: workouts.id, waitUntil, respondWith: value => { response = value } })
+    assert.ok(response)
+    return response
+  }
+  return { origin, dispatch, work, replies }
+}
+
+test('F2 delayed private responses cannot recreate the API cache after cleanup', async t => {
   const stores = new Map()
   const started = Promise.withResolvers()
   const network = Promise.withResolvers()
-  const work = []
-  const waitUntil = promise => work.push(promise)
   globalThis.caches = {
     keys: async () => [...stores.keys()],
     delete: async name => stores.delete(name),
@@ -89,39 +131,15 @@ test('F2 delayed private responses cannot recreate the API cache after cleanup',
       }
     },
   }
-  const worker = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8')
-  const origin = 'https://forge.test'
-  const client = { id: 'settings', url: origin + '/settings' }
-  const workouts = { id: 'workouts', url: origin + '/history' }
-  vm.runInNewContext(worker, {
-    URL, Request, Response, caches, console,
-    self: {
-      location: { origin },
-      clients: { matchAll: async () => [client, workouts] },
-      addEventListener: (type, listener) => listeners.set(type, listener),
-    },
-    fetch: request => {
-      started.resolve(request)
-      return network.promise
-    },
-  }, { filename: 'sw.js' })
-  // Route page messages (including any cleanup acknowledgement port) to the real worker.
-  const controller = {
-    postMessage: (data, ports = []) => listeners.get('message')({ data, ports, source: client, waitUntil }),
-  }
-  navigator.serviceWorker = { controller, ready: Promise.resolve({ active: controller }) }
-  window.navigator = navigator
-  t.after(() => { delete navigator.serviceWorker })
-  const version = Promise.withResolvers()
-  controller.postMessage({ type: 'FORGE_GET_VERSION' }, [{ postMessage: version.resolve }])
-  assert.equal((await version.promise).type, 'FORGE_SW_VERSION')
+  const { origin, dispatch, work } = await installWorker(t, request => {
+    started.resolve(request)
+    return network.promise
+  })
 
   setToken('owner-a')
   const request = new Request(origin + '/api/workouts/recent', { headers: { Authorization: 'Bearer ' + getToken() } })
   await (await caches.open('forge-api-v2')).put(request, new Response('older A workout'))
-  let response
-  listeners.get('fetch')({ request, clientId: workouts.id, waitUntil, respondWith: value => { response = value } })
-  assert.ok(response)
+  const response = dispatch(request)
   assert.equal((await started.promise).headers.get('Authorization'), 'Bearer owner-a')
   assert.equal(await clearDeletedAccountData(getAuthSession()), true)
   assert.equal(getToken(), null)
@@ -132,6 +150,95 @@ test('F2 delayed private responses cannot recreate the API cache after cleanup',
   // Inspect existing stores without calling open(), which would create the cache itself.
   const late = stores.get('forge-api-v2')?.get(request.url)
   assert.deepEqual({ caches: await caches.keys(), body: await late?.text() }, { caches: [], body: undefined })
+})
+
+// The deleting page and the worker share one asynchronous queue store.
+function workerQueue(t) {
+  const rows = new Map()
+  let nextId = 1
+  function request(operation) {
+    const req = {}
+    setImmediate(() => {
+      req.result = operation()
+      req.onsuccess?.({ target: req })
+    })
+    return req
+  }
+  const db = {
+    close() {},
+    transaction(name) {
+      assert.equal(name, 'requests')
+      const tx = { objectStore: () => ({
+        getAll: () => request(() => structuredClone([...rows.values()])),
+        delete: id => request(() => rows.delete(id)),
+        add: row => request(() => {
+          const id = nextId++
+          rows.set(id, structuredClone({ ...row, id }))
+          return id
+        }),
+      }) }
+      setImmediate(() => setImmediate(() => tx.oncomplete?.()))
+      return tx
+    },
+  }
+  globalThis.indexedDB = { open(name) {
+    assert.equal(name, 'forge-offline-queue')
+    return request(() => db)
+  } }
+  t.after(() => { delete globalThis.indexedDB })
+  return () => structuredClone([...rows.values()])
+}
+
+test('R2 worker cannot persist a post-ack A mutation that fails after cleanup', async t => {
+  const rows = workerQueue(t)
+  const token = id => `fixture.${Buffer.from(JSON.stringify({ id, exp: 9999999999 })).toString('base64url')}.synthetic`
+  const purged = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  globalThis.caches = { keys() { purged.resolve('caches.keys'); return resume.promise } }
+  const started = Promise.withResolvers()
+  const network = Promise.withResolvers()
+  const offline = new TypeError('Network unavailable')
+  const { origin, dispatch, work, replies } = await installWorker(t, request => {
+    if (request.headers.get('Authorization') === 'Bearer ' + token('b')) return Promise.reject(offline)
+    started.resolve(request)
+    return network.promise
+  })
+  const mutate = notes => dispatch(new Request(origin + '/api/runs', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + getToken() }, body: JSON.stringify({ notes }),
+  }))
+  // Positive control: this worker really can enqueue a failed mutation.
+  setToken(token('b'))
+  assert.equal((await mutate('B run')).status, 202)
+  const preserved = rows()
+  assert.deepEqual(preserved.map(row => [row.ownerId, row.source]), [['b', 'service-worker']])
+  setToken(token('a'))
+  await queueRequest('/api/runs', 'POST', { notes: 'A before deletion' })
+  assert.equal(rows().length, 2)
+  const warningCount = warnings.length
+  const cleanup = clearDeletedAccountData(getAuthSession())
+  assert.equal(await Promise.race([purged.promise, cleanup]), 'caches.keys')
+  assert.ok(replies.includes('FORGE_PRIVATE_WRITES_DRAINED'))
+  assert.deepEqual(rows(), preserved)
+
+  // The second client starts *after* the worker has drained and the page has
+  // purged A. Keep the transport pending until cleanup and B's login finish.
+  const response = mutate('A after purge')
+  assert.equal((await started.promise).headers.get('Authorization'), 'Bearer ' + token('a'))
+  resume.resolve([])
+  assert.equal(await cleanup, true)
+  assert.equal(warnings.length, warningCount, 'cleanup must finish without an incomplete-storage warning')
+  assert.equal(getToken(), null)
+  setToken(token('b'))
+  const replacement = getAuthSession()
+  network.reject(offline)
+  try {
+    await response
+  } catch (error) {
+    if (error !== offline) assert.match(error.message, /account|session|delet|sign in/i)
+  }
+  await Promise.all(work)
+  assert.deepEqual(getAuthSession(), replacement)
+  assert.deepEqual(rows(), preserved, 'the worker must not recreate A data after cleanup')
 })
 
 function failTokenReads() {
