@@ -62,7 +62,7 @@ const windows = aiUsageWindows(new Date('2026-07-20T15:30:00.000Z'))
 check(windows.dailyStart === '2026-07-20' && windows.dailyResetAt === '2026-07-21T00:00:00.000Z', 'daily usage reset metadata matches enforcement window')
 check(windows.monthlyStart === '2026-07-01' && windows.monthlyResetAt === '2026-08-01T00:00:00.000Z', 'monthly usage reset metadata retains calendar-month meaning')
 
-async function loadBetaAiUsagePayload() {
+async function loadAuthPayload(routePath, account, betaEnabled) {
   const dbModulePath = require.resolve('../../backend/src/db')
   const authRoutePath = require.resolve('../../backend/src/routes/auth')
   const originalDbModule = require.cache[dbModulePath]
@@ -77,7 +77,7 @@ async function loadBetaAiUsagePayload() {
       loaded: true,
       exports: {
         dbGet: async (sql) => {
-          if (/FROM users WHERE id/.test(sql)) return { is_pro: 0, subscription_status: 'free' }
+          if (/FROM users WHERE id/.test(sql)) return { id: 'beta-user', ...account }
           if (/COUNT\(\*\) as cnt FROM ai_usage/.test(sql)) {
             const count = usageQueryIndex === 0 ? 7 : 12
             usageQueryIndex += 1
@@ -92,12 +92,12 @@ async function loadBetaAiUsagePayload() {
       },
     }
     delete require.cache[authRoutePath]
-    process.env.FORGE_BETA_ACCESS = 'true'
+    process.env.FORGE_BETA_ACCESS = String(betaEnabled)
 
     const router = require('../../backend/src/routes/auth')
-    const route = router.stack.find((layer) => layer.route?.path === '/me/ai-usage' && layer.route.methods.get)
+    const route = router.stack.find((layer) => layer.route?.path === routePath && layer.route.methods.get)
     const handler = route?.route?.stack?.at(-1)?.handle
-    assert.equal(typeof handler, 'function', 'AI usage route handler is registered')
+    assert.equal(typeof handler, 'function', routePath + ' route handler is registered')
 
     let payload = null
     let statusCode = 200
@@ -126,11 +126,33 @@ async function loadBetaAiUsagePayload() {
   }
 }
 
-const betaUsagePayload = await loadBetaAiUsagePayload()
+const betaOnly = { is_pro: 0, subscription_status: 'free' }
+const betaUsagePayload = await loadAuthPayload('/me/ai-usage', betaOnly, true)
 check(betaUsagePayload.effective_premium_access === true && betaUsagePayload.access_source === 'beta', 'beta AI usage payload reports effective premium access and beta source')
 check(betaUsagePayload.daily.used === 7 && betaUsagePayload.daily.limit === 10, 'beta AI usage payload preserves the shared daily counter and ceiling')
 check(betaUsagePayload.monthly.used === 12 && betaUsagePayload.monthly.limit === null, 'beta AI usage payload preserves the monthly counter without presenting the free cap')
 check(Boolean(betaUsagePayload.daily.resets_at) && Boolean(betaUsagePayload.monthly.resets_at), 'AI usage payload retains explicit reset metadata')
+
+const { user: betaProfile } = await loadAuthPayload('/me', betaOnly, true)
+check(betaProfile.is_pro === false && betaProfile.entitlement.accessSource === 'beta', 'beta alone keeps the legacy Pro flag off')
+check(betaProfile.entitlement.effectivePremiumAccess && betaProfile.entitlement.isPaid === false, 'beta alone retains premium without a sale')
+
+for (const betaEnabled of [true, false]) {
+  for (const status of ['free', ' INACTIVE ', ' \t ', null, undefined]) {
+    const label = 'manual grant with status ' + JSON.stringify(status) + ', beta=' + betaEnabled
+    const { user } = await loadAuthPayload('/me', { is_pro: 1, subscription_status: status }, betaEnabled)
+    const e = user.entitlement
+    check(e.betaEnabled === betaEnabled && e.accessSource === 'comp' && e.reason === 'manual_grant', label + ' takes precedence')
+    check(user.is_pro === true && e.effectivePremiumAccess === true, label + ' remains Pro')
+    check(e.isPaid === false && e.paidTier === null, label + ' is not a sale')
+    check(e.compStatus === 'active' && e.compExpiresAt === null, label + ' is open-ended')
+    check(entitlementPresentation(e).title === 'You have complimentary Pro access', label + ' shows complimentary Pro')
+  }
+}
+
+const blank = resolveEntitlement({ is_pro: 0, subscription_status: ' \t ' }, { betaEnabled: false })
+check(blank.paidStatus === 'free' && blank.reason === 'free', 'blank status normalizes to free')
+check(blank.accessSource === 'free' && !blank.effectivePremiumAccess, 'blank status alone grants no premium access')
 
 const betaCopy = entitlementPresentation(beta)
 const proCopy = entitlementPresentation(paid)

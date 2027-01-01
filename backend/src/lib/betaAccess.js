@@ -32,7 +32,7 @@ function usageAllowance({ dailyAiLimit, monthlyAiLimit }, usage) {
 }
 
 function resolveEntitlement(user, { betaEnabled = betaAccessEnabled(), now = new Date(), usage } = {}) {
-  const status = String(user?.subscription_status || 'free').trim().toLowerCase();
+  const status = String(user?.subscription_status ?? '').trim().toLowerCase() || 'free';
   const isPaid = PAID_STATUSES.has(status);
   const compExpiresAt = status === 'comp' ? user.subscription_ends_at : null;
   // Explicit NULL is an open-ended grant. Missing or malformed expiry data
@@ -50,9 +50,8 @@ function resolveEntitlement(user, { betaEnabled = betaAccessEnabled(), now = new
   let accessSource = 'free';
   if (isPaid) accessSource = 'subscription';
   else if (status === 'trialing') accessSource = 'trial';
-  else if (compStatus === 'active') accessSource = 'comp';
+  else if (compStatus === 'active' || manualGrant) accessSource = 'comp';
   else if (user && betaEnabled) accessSource = 'beta';
-  else if (manualGrant) accessSource = 'comp';
 
   const effectivePremiumAccess = accessSource !== 'free';
   const limits = {
