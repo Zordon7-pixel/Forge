@@ -80,7 +80,7 @@ export default function Onboarding() {
   const profileSaved = savedProfile === profileKey
 
   const submit = async () => {
-    if (submitting.current || (applyFailed && profileSaved)) return
+    if (submitting.current || applyFailed) return
     if (!form.age || form.age < 10 || form.age > 100) {
       setStep(1)
       return setError('Please enter a valid age.')
@@ -114,6 +114,7 @@ export default function Onboarding() {
         setSavedProfile(profileKey)
         setApplyFailed(false)
       } catch (err) {
+        if (!current()) return fail(accountError)
         return fail(err?.response?.data?.error || 'Could not save your profile. Please try again.')
       }
     }
@@ -135,8 +136,19 @@ export default function Onboarding() {
       }
       // A lost apply response may already have an active plan. Don't generate again.
       if (failure === 'apply') {
+        let message = err.response?.data?.error || 'We could not confirm that your plan was applied.'
+        if (!err.response || err.response.status >= 500) {
+          setSavingMessage('Checking your saved plan...')
+          const saved = await api.get('/plans/my', { forgeAuthSession: session }).catch(() => null)
+          if (!current()) return fail(accountError)
+          // Another request may have won. An active assignment alone doesn't
+          // prove that this specific candidate was accepted.
+          if (saved?.data?.plan?.id && saved.data.user_plan?.status === 'active') {
+            message = 'Your profile is saved. We found an active plan, but could not confirm it matches your preview.'
+          }
+        }
         setApplyFailed(true)
-        return fail(err.response?.data?.error || 'We could not confirm that your plan was applied.')
+        return fail(message)
       }
       return fail(err?.response?.data?.error || 'Could not finish onboarding. Please try again.')
     }
@@ -338,7 +350,7 @@ export default function Onboarding() {
           )}
 
           <div className="mt-6 flex items-center justify-between">
-            <button type="button" onClick={back} disabled={step === 1 || saving} className="rounded-xl border px-4 py-2 disabled:opacity-40" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>Back</button>
+            <button type="button" onClick={back} disabled={step === 1 || saving || applyFailed} className="rounded-xl border px-4 py-2 disabled:opacity-40" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>Back</button>
             {step < TOTAL_STEPS ? (
               <button type="button" onClick={next} className="rounded-xl px-5 py-2 font-semibold" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>Next</button>
             ) : applyFailed && profileSaved ? (

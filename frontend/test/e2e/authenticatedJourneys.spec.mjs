@@ -4131,10 +4131,14 @@ for (const source of ['free', 'beta', 'subscription']) {
     if (eligible) {
       const approve = page.getByRole('button', { name: 'Apply reviewed plan' })
       const recover = page.getByRole('link', { name: 'Check dashboard' })
-      await expect(approve.or(recover)).toBeVisible()
-      expect.soft(applies, 'no apply before explicit acceptance').toHaveLength(0)
-      if (await approve.isVisible()) await approve.click()
+      await expect(approve).toBeVisible()
+      expect(applies, 'no apply before explicit acceptance').toHaveLength(0)
+      await expect(page.getByRole('dialog', { name: 'Review your first plan' })).toContainText(plannedRun.title)
+      await approve.click()
       await expect(recover).toBeVisible()
+      await expect(page.getByRole('alert')).toContainText('We found an active plan')
+      await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
+      expect(api.requestsFor('GET', '/api/plans/my')).toHaveLength(1)
       expect(applies).toEqual([expect.objectContaining({
         path: '/api/plans/candidates/' + candidate.candidate_id + '/apply',
         candidate_hash: candidate.candidate_hash, choice: candidate.choice,

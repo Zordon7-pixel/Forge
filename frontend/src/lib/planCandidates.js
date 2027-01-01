@@ -1,4 +1,5 @@
 import api from './api.js'
+import { isAuthSessionCurrent } from './tokenStore.js'
 import {
   reviewPlanCandidateBeforeApply,
   isAdaptivePreview,
@@ -18,6 +19,11 @@ export function phonePlanningClock(date = new Date()) {
 export async function previewAndApplyPlan(path, body = {}, config = {}) {
   const clock = phonePlanningClock()
   const preview = await api.post(path, { ...body, ...clock }, { timeout: 90000, ...config })
+  // The request interceptor guards dispatch. Also discard a late response
+  // before it can open a review sheet in another account.
+  if (config.forgeAuthSession && !isAuthSessionCurrent(config.forgeAuthSession)) {
+    throw new Error('Your sign-in changed. Reload before trying again.')
+  }
   if (isAdaptivePreview(preview.data)) {
     await reviewPlanCandidateBeforeApply(preview.data, () => { throw new Error('Preview cannot apply.') })
   }

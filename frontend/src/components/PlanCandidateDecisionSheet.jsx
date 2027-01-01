@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, ShieldCheck, X } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { activateModalDialog } from '../lib/modalDialog'
+import { subscribeAuthSession } from '../lib/tokenStore'
 import {
   registerPlanCandidateReviewer,
   isAdaptivePreview,
   isAdaptiveCandidate,
+  isFirstPlanCandidate,
 } from '../lib/planCandidateReview'
 import { candidateFeasibilityCanApply } from '../lib/planCandidateFeasibility'
 
@@ -17,7 +19,7 @@ function candidatePlan(preview = {}) {
   return preview?.plan?.plan_data || preview?.candidate?.plan_data || {}
 }
 
-function decisionCopy(feasibility, reasons = []) {
+function decisionCopy(feasibility, reasons, firstPlan) {
   if (feasibility === 'unvalidated') return {
     eyebrow: 'Performance not yet assessed',
     title: 'Keep your goal and start training',
@@ -44,6 +46,11 @@ function decisionCopy(feasibility, reasons = []) {
         ? 'The target is not currently supported by the available evidence or runway. Apply this full foundation plan through race week while Forged Hybrid uses the reason codes and checkpoints to keep training conservative.'
         : 'This target needs a successful checkpoint. Apply it only if you want to train toward the target while Forged Hybrid keeps evaluating the evidence.',
     }
+  }
+  if (firstPlan) return {
+    eyebrow: 'First training plan',
+    title: 'Review your first plan',
+    summary: 'Your profile is saved. Apply this plan to add the workouts to your calendar, or cancel to change your setup.',
   }
   return {
     eyebrow: 'Calendar change',
@@ -92,6 +99,10 @@ export default function PlanCandidateDecisionSheet() {
     resolverRef.current = null
   }, [])
 
+  useEffect(() => subscribeAuthSession(() => {
+    if (resolverRef.current) settle('cancel')
+  }), [settle])
+
   useEffect(() => {
     if (!preview) return undefined
     return activateModalDialog({
@@ -105,12 +116,14 @@ export default function PlanCandidateDecisionSheet() {
   const reasons = Array.isArray(plan?.reasons) ? plan.reasons.slice(0, 3) : []
   const reviewOnly = isAdaptivePreview(preview)
   const adaptive = isAdaptiveCandidate(preview)
+  const firstPlan = isFirstPlanCandidate(preview)
   const sessions = adaptive || reviewOnly ? adaptivePreviewSessions(preview) : []
   const copy = reviewOnly ? { eyebrow: 'Preview only', title: 'Your adaptive training preview',
     summary: 'Your current plan stays unchanged. Review this seven-day training preview; it is not a full race program.' }
     : adaptive ? { eyebrow: 'Review before applying', title: 'Your adaptive training plan',
-      summary: 'Review this seven-day plan, not a full race program. Applying replaces your active calendar with these sessions. Your current plan stays unchanged until you approve.' }
-      : decisionCopy(feasibility, Array.isArray(plan?.reasons) ? plan.reasons : [])
+      summary: firstPlan ? 'Review these seven days of training before adding them to your calendar.'
+        : 'Review this seven-day plan, not a full race program. Applying replaces your active calendar with these sessions. Your current plan stays unchanged until you approve.' }
+      : decisionCopy(feasibility, Array.isArray(plan?.reasons) ? plan.reasons : [], firstPlan)
   const canApply = candidateFeasibilityCanApply(plan) && !reviewOnly
     && (!adaptive || sessions.length > 0)
     && !(plan.programReconciliation || []).some(week => !week.valid || week.entries?.some(entry => entry.outcome === 'UNSATISFIABLE'))
@@ -145,7 +158,7 @@ export default function PlanCandidateDecisionSheet() {
             <p className="text-xs font-black uppercase" style={{ color: feasibility === 'unsafe' ? 'var(--danger)' : 'var(--accent)', letterSpacing: 0.8 }}>{copy.eyebrow}</p>
             <h2 id="plan-candidate-review-title" className="mt-2 text-2xl font-black leading-tight" style={{ color: 'var(--text-primary)' }}>{copy.title}</h2>
           </div>
-          <button type="button" onClick={() => settle('cancel')} aria-label="Keep current plan" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl" style={{ background: 'var(--bg-input)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
+          <button type="button" onClick={() => settle('cancel')} aria-label={firstPlan ? 'Close review' : 'Keep current plan'} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl" style={{ background: 'var(--bg-input)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
             <X size={20} />
           </button>
         </div>
@@ -160,6 +173,16 @@ export default function PlanCandidateDecisionSheet() {
           </p>
         )}
 
+        {firstPlan && !adaptive && !reviewOnly && !plan.programReconciliation && Array.isArray(plan.weeks?.[0]?.days) && (
+          <section className="mt-4 rounded-xl p-4 text-sm" style={{ background: 'var(--bg-input)' }}>
+            <h3 className="font-black">Week 1 of {plan.weeks.length}</h3>
+            {plan.weeks[0].days.map(day => day.sessions?.length > 0 && (
+              <p key={day.date} className="mt-2">
+                {displayDate(day.date) || day.day} · {day.sessions.map(session => session.title || session.kind).join(', ')}
+              </p>
+            ))}
+          </section>
+        )}
         {!reviewOnly && Array.isArray(plan.programReconciliation) && (
           <section className="mt-4 rounded-xl p-4" style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}>
             <h3 className="text-sm font-black">Your complete schedule</h3>
@@ -216,8 +239,10 @@ export default function PlanCandidateDecisionSheet() {
               {candidateChoice === 'completion_first' ? 'Apply completion-first plan' : candidateChoice === 'adjust_goal' ? 'Apply adjusted-goal plan' : feasibility === 'stretch' ? 'Keep target and apply' : 'Apply reviewed plan'}
             </button>
           )}
-          <button type="button" onClick={reviewGoal} className="min-h-12 rounded-xl px-4 py-3 text-sm font-bold" style={{ background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)' }}>Review race target</button>
-          <button type="button" onClick={() => settle('cancel')} className="min-h-11 bg-transparent px-4 py-2 text-sm font-bold" style={{ color: 'var(--text-muted)', border: 'none' }}>Keep current plan</button>
+          {(!firstPlan || feasibility !== 'not_applicable') && (
+            <button type="button" onClick={reviewGoal} className="min-h-12 rounded-xl px-4 py-3 text-sm font-bold" style={{ background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)' }}>Review race target</button>
+          )}
+          <button type="button" onClick={() => settle('cancel')} className="min-h-11 bg-transparent px-4 py-2 text-sm font-bold" style={{ color: 'var(--text-muted)', border: 'none' }}>{firstPlan ? 'Cancel' : 'Keep current plan'}</button>
         </div>
       </section>
     </div>

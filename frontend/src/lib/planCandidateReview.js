@@ -45,7 +45,13 @@ export function isAdaptivePreview(preview = {}) {
       preview?.generation_source].includes('adaptive-joint-solver-v1'))
 }
 
+export function isFirstPlanCandidate(preview) {
+  return preview?.requires_apply === true && preview.replaces_active_plan === false
+}
+
 export function planCandidateRequiresReview(preview = {}) {
+  // First assignments need consent even when every requested session fits.
+  if (isFirstPlanCandidate(preview)) return true
   const plan = preview?.plan?.plan_data || preview?.candidate?.plan_data || {}
   const feasibility = String(plan?.overall_feasibility || '').toLowerCase()
   return isAdaptiveCandidate(preview) || isAdaptivePreview(preview) || Boolean(preview?.replaces_active_plan)

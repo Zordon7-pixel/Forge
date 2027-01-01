@@ -5,7 +5,7 @@ import api from '../src/lib/api.js'
 import { previewAndApplyPlan } from '../src/lib/planCandidates.js'
 import { isPlanCandidateReviewCancelled, registerPlanCandidateReviewer } from '../src/lib/planCandidateReview.js'
 import { consumeOnboardingNotice, onboardingPlanFailure, rememberOnboardingNotice } from '../src/lib/onboardingHandoff.js'
-import { setToken } from '../src/lib/tokenStore.js'
+import { getAuthSession, setToken } from '../src/lib/tokenStore.js'
 
 function storage() {
   const values = new Map()
@@ -103,6 +103,46 @@ try {
 } finally {
   unregister()
   api.defaults.adapter = originalAdapter
+}
+
+// A normal first plan has no stretch target or replacement to trigger review.
+for (const outcome of ['cancel', 'apply', 'switch-before-review', 'switch-during-review']) {
+  const first = {
+    ...preview, replaces_active_plan: false, choice: 'train_for_target',
+    plan: { preview: true, plan_data: { overall_feasibility: 'not_applicable' } },
+  }
+  const review = Promise.withResolvers()
+  const stop = registerPlanCandidateReviewer(candidate => {
+    assert.deepEqual(candidate, first)
+    calls.push('review')
+    return review.promise
+  })
+  api.defaults.adapter = async request => {
+    calls.push(request.url)
+    if (request.url === generate && outcome === 'switch-before-review') login('athlete-b')
+    return { config: request, status: 200, data: request.url === generate ? first : { applied: true } }
+  }
+  try {
+    const pending = previewAndApplyPlan(generate, {}, { forgeAuthSession: getAuthSession() })
+    if (outcome === 'switch-before-review') {
+      await assert.rejects(pending, /sign-in changed/i)
+      assert.deepEqual(calls, [generate])
+      continue
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [generate, 'review'])
+    if (outcome === 'switch-during-review') login('athlete-b')
+    review.resolve(outcome === 'cancel' ? 'cancel' : 'apply')
+    if (outcome === 'cancel') await assert.rejects(pending, isPlanCandidateReviewCancelled)
+    else if (outcome === 'switch-during-review') await assert.rejects(pending, { code: 'ERR_CANCELED' })
+    else assert.equal((await pending).data.applied, true)
+    assert.deepEqual(calls, outcome === 'apply' ? [generate, 'review', apply] : [generate, 'review'])
+  } finally {
+    stop()
+    calls.length = 0
+    api.defaults.adapter = originalAdapter
+    login('athlete-a')
+  }
 }
 
 const page = name => readFileSync(new URL(`../src/pages/${name}.jsx`, import.meta.url), 'utf8')
