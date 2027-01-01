@@ -3,6 +3,7 @@
 // Exercise the real receipt SQL and transaction boundaries with in-memory
 // SQLite. Signature verification and PostgreSQL locking are host checks.
 const assert = require('node:assert/strict');
+const { ACCOUNT_DELETE_QUERIES, bindUserId } = require('../src/lib/accountDataCoverage');
 const { ensureBillingWebhookEvents } = require('../src/db/migrate');
 const fixture = require('./helpers/adaptiveShadowDb').createDb();
 const { db, hooks, calls } = fixture;
@@ -159,6 +160,35 @@ async function native() {
   verify('native', 'sub_pending', 'active', 1);
 }
 
+async function lateInvoiceAfterDeletion() {
+  const owner = 'deleted_a';
+  seed(owner, 'sub_deleted_a', 'active', 1);
+  const { stripe_customer_id: customer, stripe_subscription_id: subscription } = saved(owner);
+  const linked = () => db.prepare(`SELECT stripe_customer_id, stripe_subscription_id
+    FROM billing_webhook_events WHERE stripe_customer_id = ? OR stripe_subscription_id = ?`)
+    .all(customer, subscription);
+  const original = event(owner, 'invoice.paid', 100, subscription, { amount_paid: 500 });
+  await deliver(original);
+  assert.equal(linked().length, 1, 'matched invoice retained before deletion');
+  const other = saved('b');
+  // Exercise J08's real ledger purge while the owner still exists, then commit deletion.
+  const [purge, params] = ACCOUNT_DELETE_QUERIES.find(([sql]) => sql.startsWith('DELETE FROM billing_webhook_events'));
+  await fixture.exports.withTransaction(async tx => {
+    await tx.run(purge, bindUserId(params, owner));
+    assert.equal((await tx.run('DELETE FROM users WHERE id = ?', [owner])).changes, 1);
+  });
+  assert.equal(saved(owner), undefined);
+  assert.deepEqual(linked(), []);
+
+  const late = event(owner, 'invoice.paid', 110, subscription, { amount_paid: 500 });
+  await deliver(late);
+  await deliver(late);
+  await deliver(original);
+  assert.equal(saved(owner), undefined);
+  assert.deepEqual(saved('b'), other);
+  assert.deepEqual(linked(), [], 'late and replayed invoices must not restore deleted billing identifiers');
+}
+
 async function main() {
   const migrate = () => ensureBillingWebhookEvents(sql => db.exec(sql));
   await migrate();
@@ -166,6 +196,7 @@ async function main() {
   await migrate();
   await rollback();
   await native();
+  await lateInvoiceAfterDeletion();
   console.log('J09 BILLING OK (replay, ordering, terminal IDs, refunds, rollback, native retry)');
 }
 

@@ -4313,3 +4313,73 @@ test('J08 failed delete preserves private data, successful delete purges browser
     Array(2).fill({ confirm: 'DELETE', password: 'disposable-page-four' }))
   expect(await remaining()).toEqual({ signedIn: false, local: null, session: null, cached: [] })
 })
+
+test('J08 F1 deleting A keeps only B’s queued run and never replays A or legacy data as B', async ({ page }) => {
+  const ownerB = createQaToken({ id: 'queue-owner-b' })
+  const api = await installAuthenticatedApi(page, { responses: [
+    ['GET /api/strava/status', { connected: false }],
+    ['GET /api/oura/status', { connected: false }],
+    ['DELETE /api/auth/account', { ok: true }],
+  ] })
+  // The preview server only serves built assets. Expose the actual queue module
+  // and its local imports to the test page without adding app-side test hooks.
+  await page.route(/\/__qa_queue__\/\w+(?:\.js)?$/, route => {
+    const name = new URL(route.request().url()).pathname.split('/').pop().replace(/\.js$/, '')
+    return route.fulfill({ contentType: 'text/javascript', path: fileURLToPath(new URL(`../../src/lib/${name}.js`, import.meta.url)) })
+  })
+  const sent = []
+  await page.route('**/api/runs', async route => {
+    const request = route.request()
+    if (request.method() !== 'POST') return route.fallback()
+    sent.push([request.postDataJSON().notes, await request.headerValue('authorization')])
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/settings')
+  const startDeletion = page.getByRole('button', { name: 'Delete Account', exact: true })
+  await expect(startDeletion).toBeVisible()
+  await page.evaluate(async b => {
+    const { queueRequest } = await import('/__qa_queue__/offlineQueue.js')
+    const { getToken, setToken } = await import('/__qa_queue__/tokenStore')
+    const a = getToken()
+    setToken(b)
+    await queueRequest('/api/runs', 'POST', { notes: 'B run' })
+    setToken(a)
+    await queueRequest('/api/runs', 'POST', { notes: 'A private run' })
+  }, ownerB)
+  const snapshot = (seedLegacy = false) => page.evaluate(seed => new Promise((resolve, reject) => {
+    const open = indexedDB.open('forge-offline-queue')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('requests', seed ? 'readwrite' : 'readonly')
+      const store = tx.objectStore('requests')
+      if (seed) store.add({ url: '/api/runs', method: 'POST', body: { notes: 'legacy' }, createdAt: 1 })
+      const read = store.getAll()
+      tx.onabort = () => reject(tx.error)
+      tx.oncomplete = () => {
+        db.close()
+        resolve(read.result.map(row => row.body.notes))
+      }
+    }
+  }), seedLegacy)
+  expect(await snapshot(true)).toEqual(['B run', 'A private run', 'legacy'])
+  await startDeletion.click()
+  await page.getByLabel('Delete account confirmation').fill('DELETE')
+  await page.getByLabel('Current password').fill('disposable-page-four')
+  await page.getByRole('button', { name: 'Permanently Delete Account' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  expect(api.requestsFor('DELETE', '/api/auth/account')).toHaveLength(1)
+  expect.soft(await snapshot()).toEqual(['B run'])
+  expect(sent).toEqual([])
+  const state = await page.evaluate(async b => {
+    const { flushQueue } = await import('/__qa_queue__/offlineQueue.js')
+    const { getToken, setToken } = await import('/__qa_queue__/tokenStore')
+    setToken(b)
+    localStorage.setItem('preference', 'B setting')
+    await flushQueue()
+    return [getToken(), localStorage.getItem('preference')]
+  }, ownerB)
+  expect(state).toEqual([ownerB, 'B setting'])
+  expect(sent).toEqual([['B run', 'Bearer ' + ownerB]])
+  expect(await snapshot()).toEqual([])
+})
