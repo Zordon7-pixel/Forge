@@ -4062,3 +4062,235 @@ for (const route of ['/plan', '/log-run']) {
     assertCleanApiAndRuntime(state, errors)
   })
 }
+
+// Page 4 browser transport fixtures. Persistence, retries and owner isolation are
+// checked separately against the real routes in j01J03J08Postgres.smoke.js.
+async function finishPageFourProfile(page, acceptWaiver = false) {
+  await page.goto('/onboarding')
+  if (acceptWaiver) {
+    await expect(page.getByText('Synthetic waiver for Page 4.')).toBeVisible()
+    await page.getByRole('checkbox').check()
+    await page.getByRole('button', { name: 'Agree & Continue' }).click()
+  }
+  await page.getByPlaceholder('Age').fill('37')
+  await page.getByPlaceholder('Weight (lbs)').fill('205')
+  for (let step = 1; step < 9; step++) await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+}
+
+for (const source of ['free', 'beta', 'subscription']) {
+  test('J01+J03 first saved workout survives reload for ' + source, async ({ page }) => {
+    const id = 'page4_' + (source === 'subscription' ? 'pro' : source)
+    const eligible = source !== 'free'
+    const user = { id, onboarded: false, waiver_current: false,
+      subscription_status: source === 'subscription' ? 'active' : 'free', is_pro: source === 'subscription',
+      entitlement: { accessSource: source, effectivePremiumAccess: eligible, isPaid: source === 'subscription',
+        paidTier: source === 'subscription' ? 'pro' : null, betaEnabled: source === 'beta' } }
+    const plan = activePlanWithTodaySessions([plannedRun])
+    plan.plan.id = id + '-plan'
+    Object.assign(plan.user_plan, { id: id + '-assignment', plan_version: 1, status: 'active' })
+    const candidate = { candidate_id: id + '-preview', candidate_hash: 'sha256:' + 'a'.repeat(64),
+      choice: 'train_for_target', requires_apply: true, replaces_active_plan: false,
+      plan: { preview: true, plan_data: { ...plan.plan.plan_data, overall_feasibility: 'not_applicable' } } }
+    const applies = []
+    let saved
+    const api = await installAuthenticatedApi(page, { user, responses: [
+      ['GET /api/auth/me', () => ({ user })],
+      ['GET /api/consent/current', { accepted: false, version: 'page4', text: 'Synthetic waiver for Page 4.' }],
+      ['POST /api/consent/accept', ({ body }) => {
+        user.waiver_current = body.version === 'page4'
+        return { accepted: user.waiver_current, version: body.version }
+      }],
+      ['PUT /api/auth/me/profile', ({ body }) => {
+        Object.assign(user, body, { onboarded: true })
+        return { user, token: createQaToken({ id, onboarded: true }) }
+      }],
+      ['POST /api/plans/generate', () => eligible ? qaResponse(candidate, 201)
+        : qaResponse({ feature: 'Race Programs', upgrade: true, error: 'Race Programs requires Pro.' }, 402)],
+      ['GET /api/plans/my', () => applies.length ? plan : { plan: null }],
+      ['GET /api/plans/today', ({ search }) => applies.length && (!search.date || search.date === today) ? executionWith()
+        : { today: null, execution: { date: search.date || today, hasPlan: false, hasDay: false } }],
+      ['POST /api/runs', ({ body }) => {
+        saved = { ...body, user_id: id }
+        return qaResponse({ run: saved }, 201)
+      }],
+      ['GET /api/runs', () => ({ runs: saved ? [saved] : [] })],
+      ['POST /api/prs/auto-detect', { newPRs: [] }],
+    ] })
+    await page.route(/\/api\/runs\/[a-f0-9-]{36}$/i, route => {
+      const key = new URL(route.request().url()).pathname.split('/').pop()
+      return saved && key === saved.id && route.request().method() === 'GET'
+        ? route.fulfill({ json: { run: saved } }) : route.fulfill({ status: 404, json: { error: 'Run not found' } })
+    })
+    await page.route('**/api/plans/candidates/*/apply', async route => {
+      applies.push({ path: new URL(route.request().url()).pathname, ...route.request().postDataJSON() })
+      // Model a committed request whose response the browser never receives.
+      await route.abort('connectionreset')
+    })
+    await finishPageFourProfile(page, true)
+    if (eligible) {
+      const approve = page.getByRole('button', { name: 'Apply reviewed plan' })
+      const recover = page.getByRole('link', { name: 'Check dashboard' })
+      await expect(approve.or(recover)).toBeVisible()
+      expect.soft(applies, 'no apply before explicit acceptance').toHaveLength(0)
+      if (await approve.isVisible()) await approve.click()
+      await expect(recover).toBeVisible()
+      expect(applies).toEqual([expect.objectContaining({
+        path: '/api/plans/candidates/' + candidate.candidate_id + '/apply',
+        candidate_hash: candidate.candidate_hash, choice: candidate.choice,
+      })])
+      const [read] = await Promise.all([page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return url.pathname === '/api/plans/today' && url.searchParams.get('date') === today
+      }), recover.click()])
+      expect((await read.json()).execution.run.id).toBe(plannedRun.id)
+      await page.goto('/log-run?tab=manual')
+    } else {
+      const empty = page.getByRole('region', { name: 'Training plan' })
+      await expect(empty).toContainText(/Profile saved.*requires Pro.*logging a workout/i)
+      await expect(empty).toContainText('No active plan')
+      await empty.getByRole('button', { name: 'Log a run' }).click()
+    }
+    expect(api.requestsFor('POST', '/api/consent/accept')).toHaveLength(1)
+    expect(api.requestsFor('PUT', '/api/auth/me/profile').map(request => request.body)).toEqual([{
+      age: 37, weight_lbs: 205, height_ft: 5, height_in: 8, weekly_miles: 10,
+      fitness_level: 'beginner', primary_goal: 'general_fitness', injury_status: 'none', injury_detail: '',
+      coach_personality: 'mentor', schedule_type: 'adaptive', lifestyle: 'works_fulltime',
+      preferred_workout_time: 'evening', missed_workout_pref: 'adjust_week',
+    }])
+    await page.getByLabel('Run distance in mi').fill('2')
+    await page.getByPlaceholder('MM:SS or HH:MM:SS').fill('24:00')
+    await page.getByRole('button', { name: 'Save Run', exact: true }).click()
+    await expect(page).toHaveURL(/\/run\/recap\/[a-f0-9-]{36}$/i)
+    expect(new URL(page.url()).pathname).toBe('/run/recap/' + saved.id)
+    await expect(page.getByRole('tab', { name: 'Summary' })).toBeVisible()
+    const [me, detail] = await Promise.all([page.waitForResponse('**/api/auth/me'),
+      page.waitForResponse('**/api/runs/' + saved.id), page.reload()])
+    expect((await me.json()).user).toMatchObject({ id, age: 37, weight_lbs: 205, waiver_current: true })
+    expect((await detail.json()).run).toMatchObject({ id: saved.id, user_id: id, distance_miles: 2,
+      duration_seconds: 1440, plan_session_id: null })
+    const handoff = await page.evaluate(() => JSON.parse(localStorage.getItem('forged_hybrid_run_completion_handoff_v1')))
+    expect(handoff).toMatchObject({ ownerUserId: id, runId: saved.id })
+    const [calendar, history] = await Promise.all([page.waitForResponse('**/api/plans/my'),
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/runs'), page.goto('/plan')])
+    const current = await calendar.json()
+    if (eligible) {
+      expect(current.plan.id).toBe(plan.plan.id)
+      expect(current.user_plan).toMatchObject({ id: plan.user_plan.id, plan_version: 1, progress: { completedSessionIds: [] } })
+      await expect(page.locator('.forged-mission-card')).toBeVisible()
+    } else expect(current.plan).toBeNull()
+    expect((await history.json()).runs.map(r => r.id)).toEqual([saved.id])
+    expect(api.requestsFor('POST', '/api/runs')).toHaveLength(1)
+    expect(api.requestsFor('POST', '/api/plans/generate')).toHaveLength(1)
+    expect(applies).toHaveLength(eligible ? 1 : 0)
+  })
+}
+
+test('J01 late profile response cannot onboard the replacement account', async ({ page }) => {
+  const pending = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const replacement = createQaToken({ id: 'page4_other' })
+  const api = await installAuthenticatedApi(page, { user: { onboarded: false }, responses: [
+    ['PUT /api/auth/me/profile', async () => {
+      pending.resolve()
+      await release.promise
+      return { token: createQaToken({ onboarded: true }) }
+    }],
+  ] })
+  try {
+    await finishPageFourProfile(page)
+    await pending.promise
+    await page.evaluate(token => localStorage.setItem('forge_token', token), replacement)
+  } finally { release.resolve() }
+  await expect(page.getByRole('alert')).toContainText(/sign-in changed/i)
+  expect(await page.evaluate(() => localStorage.getItem('forge_token'))).toBe(replacement)
+  expect(api.requestsFor('POST', '/api/plans/generate')).toHaveLength(0)
+  expect(api.requests.filter(r => r.pathname.endsWith('/apply'))).toEqual([])
+})
+
+for (const path of ['/', '/plan']) for (const outage of [false, true]) {
+  test('J03 ' + path + ' holds stale workout details with ' + (outage ? 'unavailable injury data' : 'neck 9 and readiness 95'), async ({ page }) => {
+    const injury = { id: 'open-neck', body_part: 'neck', pain_level: 9, cleared: 0, date: today }
+    const api = await installAuthenticatedApi(page, { responses: [
+      ['GET /api/plans/my', activePlanWithTodaySessions([plannedRun])],
+      ['GET /api/plans/today', executionWith()],
+      ['GET /api/checkin/today', { checkin_date: today, legs: 3, drive: 3, life_flags: '["traveling"]', sleep_hours: 8 }],
+      ['GET /api/injury/active', outage ? qaResponse({ error: 'Failed to fetch active injuries' }, 500) : { injuries: [injury] }],
+      ['GET /api/recovery/readiness', { available: true, score: 95, band: 'GREEN', verdict: 'READY', drivers: [] }],
+      ['DELETE /api/injury/active', { ok: true, cleared: 1 }],
+    ] })
+    await Promise.all(['checkin/today', 'injury/active', 'recovery/readiness', 'plans/today'].map(endpoint =>
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/' + endpoint)).concat(page.goto(path)))
+    if (path === '/plan') {
+      const mission = page.locator('.forged-mission-card')
+      await expect(mission.or(page.getByText(/workout on hold|unable to verify/i)).first()).toBeVisible()
+      if (await mission.isVisible()) await mission.click()
+    } else {
+      await expect(page.getByRole('heading', { name: 'Recent Activity', exact: true })).toBeVisible()
+      const brief = page.getByRole('button', { name: /Open Coach's daily brief/ })
+      if (await brief.isVisible()) await brief.click()
+    }
+    expect(api.requestsFor('GET', '/api/checkin/today')[0].search.date).toBe(today)
+    const text = await page.locator('body').innerText()
+    expect.soft(text).toMatch(outage
+      ? /(?:injury|restrictions?|safety|workout).{0,65}(?:unavailable|hold|blocked)|(?:unable to|could not|cannot) verify.{0,45}(?:injury|restrictions?|safety)/i
+      : /neck|injury warning|safety hold/i)
+    expect.soft(text).not.toMatch(/\bReady today\b/i)
+    const actions = page.getByRole('button', { name: /^(Start (run|lift|workout)|Map route|Run near me|Send to Watch|Export watch workout|Copy workout)$/i })
+    for (const action of await actions.all()) await expect.soft(action).toBeDisabled({ timeout: 500 })
+    if (path === '/' && !outage) {
+      const dismiss = page.getByRole('button', { name: 'Dismiss injury warning' })
+      if (await dismiss.isVisible()) {
+        await dismiss.click()
+        await expect(dismiss).toBeHidden()
+      }
+      expect(api.requestsFor('DELETE', '/api/injury/active'), 'dismissing a banner is not medical clearance').toEqual([])
+    }
+  })
+}
+
+test('J08 failed delete preserves private data, successful delete purges browser and SW caches', async ({ page }) => {
+  let fail = true
+  const api = await installAuthenticatedApi(page, { responses: [
+    ['GET /api/strava/status', { connected: false }],
+    ['GET /api/oura/status', { connected: false }],
+    ['DELETE /api/auth/account', () => fail ? qaResponse({ error: 'Synthetic rollback' }, 500) : { ok: true }],
+  ] })
+  await page.goto('/settings')
+  await page.getByRole('button', { name: 'Delete Account', exact: true }).click()
+  const confirmation = page.getByLabel('Delete account confirmation')
+  const card = page.getByRole('button', { name: 'Delete Account', exact: true }).locator('..')
+  const copy = await card.innerText()
+  for (const term of [/Strava/i, /Garmin/i, /Oura/i, /Whoop/i, /Stripe/i, /App Store/i, /cancel/i, /backup/i]) {
+    expect.soft(copy).toMatch(term)
+  }
+  await confirmation.fill('DELETE')
+  await page.getByLabel('Current password').fill('disposable-page-four')
+  // The mobile suite blocks SW registration. Seed actual CacheStorage with the
+  // two cache classes from public/sw.js, plus an obsolete cache from a prior build.
+  const names = ['forge-v9', 'forge-api-v2', 'forge-api-v1']
+  await page.evaluate(async keys => {
+    localStorage.setItem('forge_last_watch_sync_seen_at', 'page4')
+    sessionStorage.setItem('forge_onboarding_plan_notice', 'page4')
+    for (const key of keys) {
+      const cache = await caches.open(key)
+      await cache.put('/api/workouts/recent', new Response('private synthetic session'))
+    }
+  }, names)
+  const remaining = () => page.evaluate(async keys => ({
+    signedIn: Boolean(localStorage.getItem('forge_token')),
+    local: localStorage.getItem('forge_last_watch_sync_seen_at'),
+    session: sessionStorage.getItem('forge_onboarding_plan_notice'),
+    cached: (await caches.keys()).filter(key => keys.includes(key)).sort(),
+  }), names)
+  const submit = page.getByRole('button', { name: 'Permanently Delete Account' })
+  await submit.click()
+  await expect(page.getByText('Synthetic rollback')).toBeVisible()
+  expect(await remaining()).toEqual({ signedIn: true, local: 'page4', session: 'page4', cached: [...names].sort() })
+  fail = false
+  await submit.click()
+  await expect(page).toHaveURL(/\/login$/)
+  expect(api.requestsFor('DELETE', '/api/auth/account').map(r => r.body)).toEqual(
+    Array(2).fill({ confirm: 'DELETE', password: 'disposable-page-four' }))
+  expect(await remaining()).toEqual({ signedIn: false, local: null, session: null, cached: [] })
+})

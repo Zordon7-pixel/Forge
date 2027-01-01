@@ -69,7 +69,7 @@ export async function j09Api(state) {
   db.prepare(`INSERT INTO users(id, name, email, password_hash, onboarded, stripe_customer_id,
       subscription_status, is_pro, subscription_ends_at) VALUES (?, ?, ?, '', 1, ?, ?, ?, ?)`)
     .run(id, DEFAULT_USER.name, DEFAULT_USER.email, customer, comp ? 'comp' : 'free',
-      Number(comp), comp ? (state === 'comp' ? future : past) : null)
+      Number(comp || state === 'manual_grant'), comp ? (state === 'comp' ? future : past) : null)
 
   const event = (type, time, fields) => deliver({
     id: 'evt_' + time, type, created: time,

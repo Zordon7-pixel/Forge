@@ -6,6 +6,7 @@ const unavailable = 'Purchases are currently unavailable.'
 const cases = [
   // State, stored status and flag, effective source, visible Upgrade copy.
   ['free', 'free', 0, 'free', 'Free tier access is active.'],
+  ['manual_grant', 'free', 1, 'comp', 'You have complimentary Pro access'],
   ['beta', 'free', 0, 'beta', 'Beta access active'],
   ['trial', 'trialing', 1, 'trial', 'Your Pro trial is active'],
   ['paid', 'active', 1, 'subscription', 'You are on Forged Hybrid Pro'],
@@ -42,6 +43,9 @@ for (const [state, status, flag, source, copy] of cases) {
           entitlement: {
             accessSource: source, effectivePremiumAccess: premium, isPaid: paid,
             paidTier: paid ? 'pro' : null, betaEnabled: state === 'beta',
+            ...(state === 'manual_grant' ? {
+              reason: 'manual_grant', compStatus: 'active', compExpiresAt: null, paidStatus: 'free',
+            } : {}),
           },
         })
         expect(await page.evaluate(async () => (await fetch('/api/j09/premium')).status)).toBe(premium ? 200 : 402)
