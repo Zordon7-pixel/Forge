@@ -1,50 +1,28 @@
 import { Lock } from 'lucide-react'
 import { useNavigate } from 'react-router'
+import { useProContext } from '../context/ProContext'
+import { freeAccessNotice } from '../lib/entitlementPresentation'
 
-export default function ProGate({ children, isPro, loading, message }) {
+export default function ProGate({ children, message }) {
   const navigate = useNavigate()
-  const locked = !loading && !isPro
+  const { isPro, loading, error, refreshPro, accessReason } = useProContext()
+  if (loading) return <p role="status">Checking access...</p>
+  if (isPro) return children
 
+  const notice = freeAccessNotice(accessReason)
   return (
-    <div style={{ position: 'relative' }}>
-      <div style={{ filter: locked ? 'blur(4px)' : 'none', pointerEvents: locked ? 'none' : 'auto' }}>
-        {children}
-      </div>
-      {locked && (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            backdropFilter: 'blur(4px)',
-            zIndex: 10,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <div
-            style={{
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 16,
-              padding: 32,
-              textAlign: 'center',
-              maxWidth: 320,
-            }}
-          >
-            <Lock size={32} color="var(--accent)" style={{ margin: '0 auto 12px' }} />
-            <h3 style={{ color: 'var(--text-primary)', fontWeight: 800, fontSize: 20 }}>Forged Hybrid Pro</h3>
-            <p style={{ color: 'var(--text-primary)', fontWeight: 700, marginTop: 8 }}>{message}</p>
-            <p style={{ color: 'var(--text-muted)', marginTop: 8 }}>Upgrade to unlock this training insight.</p>
-            <button
-              onClick={() => navigate('/upgrade')}
-              style={{ background: 'var(--accent)', color: 'var(--on-accent)', fontWeight: 700, padding: '12px 24px', borderRadius: 8, border: 'none', cursor: 'pointer', marginTop: 16 }}
-            >
-              Upgrade to Pro
-            </button>
-          </div>
-        </div>
-      )}
+    <div className="card mx-auto p-6 text-center" style={{ maxWidth: 320 }}>
+      <Lock size={32} color="var(--accent)" style={{ margin: '0 auto 12px' }} />
+      <h3 style={{ color: 'var(--text-primary)', fontWeight: 800, fontSize: 20 }}>Forged Hybrid Pro</h3>
+      <p className="mt-2 font-bold">{error || message}</p>
+      {!error && notice && <p className="mt-2">{notice}</p>}
+      <button
+        onClick={error ? refreshPro : () => navigate('/upgrade')}
+        className="pressable mt-4 min-h-12 rounded-lg px-5 py-3 font-bold"
+        style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+      >
+        {error ? 'Retry access check' : 'View access options'}
+      </button>
     </div>
   )
 }

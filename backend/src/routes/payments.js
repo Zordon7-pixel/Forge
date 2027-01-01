@@ -1,32 +1,22 @@
 const router = require('express').Router();
-const Stripe = require('stripe');
 const { dbGet, dbRun } = require('../db');
 const auth = require('../middleware/auth');
 const { billingWebhook } = require('../lib/billingEventProcessor');
-const { betaAccessEnabled } = require('../lib/betaAccess');
-
-function getStripeClient() {
-  if (!process.env.STRIPE_SECRET_KEY) {
-    throw new Error('STRIPE_SECRET_KEY is not configured');
-  }
-  return new Stripe(process.env.STRIPE_SECRET_KEY);
-}
+const { getStripeClient, requireOffer } = require('../lib/offerCatalog');
+const { subscriptionStatus } = require('../lib/subscriptionStatus');
 
 function normalizePeriodEnd(unixTs) {
   return unixTs ? new Date(unixTs * 1000).toISOString() : null;
 }
 
 function isProStatus(status) {
-  return status === 'active' || status === 'trialing';
+  return ['active', 'trialing', 'pro', 'agency'].includes(String(status || '').toLowerCase());
 }
 
 // POST /api/payments/create-subscription-session
-router.post('/create-subscription-session', auth, async (req, res) => {
+router.post('/create-subscription-session', auth, requireOffer, async (req, res) => {
   try {
-    if (!process.env.STRIPE_PRICE_ID) {
-      return res.status(500).json({ error: 'STRIPE_PRICE_ID is not configured' });
-    }
-
+    const { priceId, id: plan } = req.offer;
     const stripe = getStripeClient();
     const user = await dbGet(
       `SELECT id, email, name, stripe_customer_id, stripe_subscription_id, subscription_status
@@ -54,12 +44,12 @@ router.post('/create-subscription-session', auth, async (req, res) => {
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
       customer: customerId,
-      line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }],
+      line_items: [{ price: priceId, quantity: 1 }],
       success_url: `${appUrl}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${appUrl}/?checkout=cancel`,
       client_reference_id: user.id,
       subscription_data: {
-        metadata: { user_id: user.id }
+        metadata: { user_id: user.id, plan }
       }
     });
 
@@ -74,26 +64,7 @@ router.post('/create-subscription-session', auth, async (req, res) => {
 router.post('/webhook', billingWebhook);
 
 // GET /api/payments/status
-router.get('/status', auth, async (req, res) => {
-  try {
-    const user = await dbGet(
-      `SELECT subscription_status, subscription_ends_at, stripe_customer_id, stripe_subscription_id
-       FROM users WHERE id = ?`,
-      [req.user.id]
-    );
-    if (!user) return res.status(404).json({ error: 'User not found' });
-    res.json({
-      subscription_status: user.subscription_status || 'free',
-      beta_access: betaAccessEnabled(),
-      subscription_ends_at: user.subscription_ends_at || null,
-      stripe_customer_id: user.stripe_customer_id || null,
-      stripe_subscription_id: user.stripe_subscription_id || null
-    });
-  } catch (err) {
-    console.error('[payments/status]', err.message);
-    res.status(500).json({ error: 'Failed to get subscription status' });
-  }
-});
+router.get('/status', auth, subscriptionStatus);
 
 // POST /api/payments/cancel
 router.post('/cancel', auth, async (req, res) => {

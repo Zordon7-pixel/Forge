@@ -13,7 +13,6 @@ import { executeRacePlanGoalRebuild } from '../lib/planRebuild'
 import { createSurfaceReconcileLatch, reconcileBlockedPlanSurface } from '../lib/planCandidateActivation'
 import { isPlanCandidateReviewCancelled } from '../lib/planCandidateReview'
 import { useUnits } from '../context/UnitsContext'
-import { useProContext } from '../context/ProContext'
 import ProGate from '../components/ProGate'
 import AiGuidanceNote from '../components/AiGuidanceNote'
 import ForgedCalendar from '../components/calendar/ForgedCalendar'
@@ -124,7 +123,6 @@ export default function Plan() {
   const { units } = useUnits()
   const navigate = useNavigate()
   const location = useLocation()
-  const { isPro, loading: proLoading } = useProContext()
   const [myPlan, setMyPlan] = useState(null)
   const [myUserPlan, setMyUserPlan] = useState(null)
   const [surfaceManifest, setSurfaceManifest] = useState(null)
@@ -946,7 +944,7 @@ export default function Plan() {
 
   if (loading) {
     return (
-      <ProGate isPro={isPro} loading={proLoading} message="Adaptive training plans are a Pro feature">
+      <ProGate message="Adaptive training plans are a Pro feature">
         <div className="rounded-xl p-4" style={{ background: 'var(--bg-card)', color: 'var(--text-muted)' }}>Loading training plans...</div>
       </ProGate>
     )
@@ -1095,7 +1093,7 @@ export default function Plan() {
   ) : null
 
   return (
-    <ProGate isPro={isPro} loading={proLoading} message="Adaptive training plans are a Pro feature">
+    <ProGate message="Adaptive training plans are a Pro feature">
       <div className="space-y-4">
         {/* No active plan: setup lives in one Create / Manage flow. */}
         {!myPlan && (

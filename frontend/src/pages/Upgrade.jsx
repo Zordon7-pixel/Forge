@@ -1,28 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Check, X } from 'lucide-react'
 import { useProContext } from '../context/ProContext'
 import api from '../lib/api'
-import { entitlementPresentation } from '../lib/entitlementPresentation'
+import { availableOffers, entitlementPresentation, freeAccessNotice } from '../lib/entitlementPresentation'
 import { startStripeSubscription } from '../services/StripeService'
-
-const freeFeatures = [
-  'Basic workout logging',
-  'Manual run and lift entries',
-  'Standard training timeline',
-]
-
-const proFeatures = [
-  'Apple Health sync',
-  'PR Wall',
-  'Weekly Recap',
-  'Advanced analytics',
-]
-
-const plans = [
-  { id: 'monthly', label: 'Monthly', price: '$9.99' },
-  { id: 'annual', label: 'Annual', price: '$99.99' },
-]
 
 function trialDaysLeft(date) {
   if (!date) return null
@@ -33,8 +14,10 @@ function trialDaysLeft(date) {
 
 export default function Upgrade() {
   const navigate = useNavigate()
-  const { isPro, loading, subscriptionStatus, trialEndsAt, accessSource, paidTier, refreshPro } = useProContext()
-  const [selectedPlan, setSelectedPlan] = useState('monthly')
+  const { isPro, loading, error: accessError, subscriptionStatus, trialEndsAt,
+    accessSource, accessReason, paidTier, refreshPro } = useProContext()
+  const [offers, setOffers] = useState(null)
+  const [selection, setSelection] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [compCode, setCompCode] = useState('')
@@ -42,23 +25,37 @@ export default function Upgrade() {
   const [redeemMessage, setRedeemMessage] = useState('')
   const [redeemSuccess, setRedeemSuccess] = useState(false)
 
-  const selectedPlanLabel = useMemo(
-    () => plans.find((plan) => plan.id === selectedPlan)?.label || 'Monthly',
-    [selectedPlan]
-  )
+  useEffect(() => {
+    setOffers(null)
+    if (loading || accessError) return
+    const controller = new AbortController()
+    api.get('/stripe/pricing', { signal: controller.signal })
+      .then(({ data }) => {
+        if (!controller.signal.aborted) setOffers(availableOffers(data))
+      })
+      .catch(() => { if (!controller.signal.aborted) setOffers([]) })
+    return () => controller.abort()
+  }, [loading, accessError])
+
+  const selectedPlan = offers?.find(offer => offer.priceId === selection) || offers?.[0]
+  const availability = offers?.length === 0
+    ? <p role="status" className="t-body mt-3">Purchases are currently unavailable.</p>
+    : null
   const accessCopy = entitlementPresentation({ accessSource, paidTier })
-  const daysLeft = accessSource === 'subscription' && subscriptionStatus === 'trialing'
+  const daysLeft = accessSource === 'trial' && subscriptionStatus === 'trialing'
     ? trialDaysLeft(trialEndsAt)
     : null
 
   const startCheckout = async () => {
+    if (!selectedPlan || submitting || loading || accessError || isPro) return
     setSubmitting(true)
     setError('')
     try {
       await startStripeSubscription(selectedPlan)
       await refreshPro()
     } catch (err) {
-      setError(err?.message || 'Unable to start subscription flow right now.')
+      if (err?.response?.data?.code === 'PURCHASES_UNAVAILABLE') setOffers([])
+      else setError(err?.message || 'Unable to start subscription flow right now.')
     } finally {
       setSubmitting(false)
     }
@@ -72,7 +69,11 @@ export default function Upgrade() {
 
     try {
       await api.post('/comp/redeem', { code: compCode.trim() })
-      await refreshPro()
+      const unlocked = await refreshPro()
+      if (!unlocked) {
+        setRedeemMessage('Code submitted. Pro access has not been confirmed.')
+        return
+      }
       setRedeemSuccess(true)
       setRedeemMessage('Code redeemed. Pro is unlocked.')
       window.setTimeout(() => navigate(-1), 900)
@@ -87,6 +88,15 @@ export default function Upgrade() {
     return (
       <div className="flex items-center justify-center" style={{ minHeight: 'calc(100vh - 120px)', background: 'var(--bg-base)' }}>
         <p className="t-micro">Loading subscription status...</p>
+      </div>
+    )
+  }
+
+  if (accessError) {
+    return (
+      <div className="card m-4 p-5">
+        <p role="alert">{accessError}</p>
+        <button className="pressable min-h-12" onClick={refreshPro}>Retry access check</button>
       </div>
     )
   }
@@ -107,6 +117,7 @@ export default function Upgrade() {
             </p>
           )}
           <p className="mt-2" style={{ color: 'var(--text-muted)' }}>{accessCopy.detail}</p>
+          {availability}
           <button
             onClick={() => navigate(-1)}
             className="pressable mt-6 min-h-12 rounded-lg px-5 py-3 text-sm font-bold"
@@ -126,73 +137,48 @@ export default function Upgrade() {
         <header className="max-w-2xl">
           <p className="t-micro" style={{ color: 'var(--accent)' }}>Forged Hybrid Membership</p>
           <h1 className="t-title mt-3" style={{ color: 'var(--text-primary)' }}>Train with the full signal.</h1>
-          <p className="t-body mt-3" style={{ color: 'var(--text-muted)' }}>Free tier supports basic workout logging. Pro unlocks Apple Health sync and premium insights.</p>
+          <p className="t-body mt-3" style={{ color: 'var(--text-muted)' }}>{freeAccessNotice(accessReason) || accessCopy.detail}</p>
         </header>
 
-        <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-          <section className="card p-5 sm:p-6">
-            <p className="t-micro">Free</p>
-            <p className="stat-num mt-3 text-4xl" style={{ color: 'var(--text-primary)' }}>$0</p>
-            <p className="t-micro mt-6">Core tools</p>
-            <div className="mt-3 space-y-3">
-              {freeFeatures.map((feature) => (
-                <div key={feature} className="flex items-center gap-2">
-                  <Check size={16} color="var(--success)" />
-                  <p className="text-sm" style={{ color: 'var(--text-primary)' }}>{feature}</p>
+        <section className="card-hero mt-6 p-5 sm:p-6">
+          <p className="t-micro" style={{ color: 'var(--accent)' }}>Pro</p>
+          {offers === null && <p role="status">Checking purchase availability...</p>}
+          {availability}
+          {selectedPlan && (
+            <>
+              <p className="num-ember mt-3 text-4xl leading-none">{selectedPlan.price}</p>
+              <p className="t-micro mt-2">{selectedPlan.label}</p>
+              {offers.length > 1 && (
+                <div className="mt-5 flex flex-wrap gap-2">
+                  {offers.map(offer => (
+                    <button
+                      key={offer.priceId}
+                      onClick={() => setSelection(offer.priceId)}
+                      aria-pressed={offer === selectedPlan}
+                      disabled={submitting}
+                      className="pressable min-h-12 rounded-lg px-4 py-2 text-sm font-semibold"
+                      style={offer === selectedPlan
+                        ? { background: 'var(--accent)', color: 'var(--on-accent)' }
+                        : { background: 'var(--bg-input)', color: 'var(--text-muted)' }}
+                    >
+                      {offer.label} ({offer.price})
+                    </button>
+                  ))}
                 </div>
-              ))}
-              {proFeatures.map((feature) => (
-                <div key={feature} className="flex items-center gap-2 opacity-80">
-                  <X size={16} color="var(--text-muted)" />
-                  <p className="text-sm" style={{ color: 'var(--text-muted)' }}>{feature}</p>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="card-hero p-5 sm:p-6">
-            <p className="t-micro" style={{ color: 'var(--accent)' }}>Pro</p>
-            <p className="num-ember mt-3 text-4xl leading-none">{plans.find((plan) => plan.id === selectedPlan)?.price}</p>
-            <p className="t-micro mt-2">{selectedPlanLabel} access</p>
-            <p className="t-micro mt-6">Full coaching signal</p>
-            <div className="mt-3 space-y-3">
-              {proFeatures.map((feature) => (
-                <div key={feature} className="flex items-center gap-2">
-                  <Check size={16} color="var(--accent)" />
-                  <p className="text-sm" style={{ color: 'var(--text-primary)' }}>{feature}</p>
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
-
-        <section className="mt-7">
-          <p className="t-micro mb-3">Choose plan</p>
-          <div className="flex flex-wrap gap-2">
-            {plans.map((plan) => (
+              )}
               <button
-                key={plan.id}
-                onClick={() => setSelectedPlan(plan.id)}
-                className="pressable min-h-12 rounded-lg px-4 py-2 text-sm font-semibold"
-                style={selectedPlan === plan.id
-                  ? { background: 'var(--accent)', color: 'var(--on-accent)', border: '1px solid var(--accent)' }
-                  : { background: 'var(--bg-input)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}
+                onClick={startCheckout}
+                disabled={submitting}
+                className="pressable mt-5 min-h-12 w-full rounded-lg px-6 py-3 text-sm font-black disabled:opacity-60"
+                style={{ background: 'var(--ember-grad)', color: 'var(--on-accent)', border: 'none', cursor: 'pointer' }}
               >
-                {plan.label} ({plan.price})
+                {submitting ? 'Starting...' : `Continue with ${selectedPlan.label}`}
               </button>
-            ))}
-          </div>
+            </>
+          )}
         </section>
 
         <div className="mt-7 flex flex-col items-stretch gap-3">
-          <button
-            onClick={startCheckout}
-            disabled={submitting}
-            className="pressable min-h-12 rounded-lg px-6 py-3 text-sm font-black disabled:opacity-60"
-            style={{ background: 'var(--ember-grad)', color: 'var(--on-accent)', border: 'none', cursor: 'pointer' }}
-          >
-            {submitting ? 'Starting...' : `Continue with ${selectedPlanLabel}`}
-          </button>
           {error && <p className="text-sm" style={{ color: 'var(--danger)' }}>{error}</p>}
           <form onSubmit={redeemCompCode} className="card mt-3 flex w-full flex-col gap-2 p-4 sm:flex-row">
             <input

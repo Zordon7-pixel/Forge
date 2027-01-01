@@ -20,10 +20,10 @@ async function loadNativeStripeSdk() {
   }
 }
 
-export async function startStripeSubscription(plan = 'monthly') {
+export async function startStripeSubscription({ id: plan, priceId }) {
   const native = isNative()
   const { data } = await api.post('/stripe/create-subscription', {
-    plan,
+    plan, priceId,
     usePaymentSheet: native,
   })
 

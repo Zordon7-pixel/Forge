@@ -1,27 +1,9 @@
 const router = require('express').Router();
-const Stripe = require('stripe');
 const { dbGet, dbRun } = require('../db');
 const auth = require('../middleware/auth');
 const { billingWebhook } = require('../lib/billingEventProcessor');
-const { betaAccessEnabled } = require('../lib/betaAccess');
-
-// ── Pricing tiers ────────────────────────────────────────────────────────────
-const PRICING = {
-  monthly: { amount: 999, display: '$9.99', interval: 'month', label: 'Monthly' },
-  annual:  { amount: 5999, display: '$59.99', interval: 'year', label: 'Annual', savings: '50%' },
-};
-
-function getStripeClient() {
-  if (!process.env.STRIPE_SECRET_KEY) {
-    throw new Error('STRIPE_SECRET_KEY is not configured');
-  }
-  return new Stripe(process.env.STRIPE_SECRET_KEY);
-}
-
-function resolvePriceId(plan) {
-  if (plan === 'annual') return process.env.STRIPE_ANNUAL_PRICE_ID || process.env.STRIPE_PRICE_ID;
-  return process.env.STRIPE_MONTHLY_PRICE_ID || process.env.STRIPE_PRICE_ID;
-}
+const { getStripeClient, requireOffer, getOfferCatalog } = require('../lib/offerCatalog');
+const { subscriptionStatus } = require('../lib/subscriptionStatus');
 
 async function upsertCustomerId(user, stripe) {
   if (user.stripe_customer_id) return user.stripe_customer_id;
@@ -53,13 +35,12 @@ async function initializePaymentSheet({ stripe, user, customerId, priceId, plan 
     subscription = await stripe.subscriptions.create({
       customer: customerId,
       items: [{ price: priceId }],
-      trial_period_days: 14,
       payment_behavior: 'default_incomplete',
       payment_settings: { save_default_payment_method: 'on_subscription' },
       expand,
       metadata: {
         user_id: user.id,
-        plan: String(plan || 'monthly'),
+        plan,
       },
     }, { idempotencyKey: `native:${customerId}:${previous || 'initial'}` });
 
@@ -98,14 +79,10 @@ async function initializePaymentSheet({ stripe, user, customerId, priceId, plan 
 }
 
 // POST /api/stripe/create-subscription
-router.post('/create-subscription', auth, async (req, res) => {
+router.post('/create-subscription', auth, requireOffer, async (req, res) => {
   try {
-    const { plan = 'monthly', usePaymentSheet = false } = req.body || {};
-    const priceId = resolvePriceId(plan);
-    if (!priceId) {
-      return res.status(500).json({ error: 'Stripe price id is not configured' });
-    }
-
+    const { priceId, id: plan } = req.offer;
+    const { usePaymentSheet = false } = req.body || {};
     const stripe = getStripeClient();
     const user = await dbGet(
       `SELECT id, email, name, stripe_customer_id, stripe_subscription_id, subscription_status
@@ -137,10 +114,9 @@ router.post('/create-subscription', auth, async (req, res) => {
       cancel_url: `${appUrl}/upgrade?checkout=cancel`,
       client_reference_id: user.id,
       subscription_data: {
-        trial_period_days: 14,
         metadata: {
           user_id: user.id,
-          plan: String(plan || 'monthly'),
+          plan,
         },
       },
     });
@@ -155,61 +131,11 @@ router.post('/create-subscription', auth, async (req, res) => {
 // POST /api/stripe/webhook
 router.post('/webhook', billingWebhook);
 
-router.get('/status', auth, async (req, res) => {
-  try {
-    const user = await dbGet(
-      `SELECT subscription_status, stripe_customer_id, stripe_subscription_id, is_pro
-       FROM users WHERE id = ?`,
-      [req.user.id]
-    );
-    if (!user) return res.status(404).json({ error: 'User not found' });
+router.get('/status', auth, subscriptionStatus);
 
-    const normalized = String(user.subscription_status || '').toLowerCase();
-    const status = (normalized === 'active' || normalized === 'trialing') ? 'pro' : (normalized || 'free');
-
-    return res.json({
-      subscription_status: status,
-      is_pro: Number(user.is_pro || 0),
-      beta_access: betaAccessEnabled(),
-      stripe_customer_id: user.stripe_customer_id || null,
-      stripe_subscription_id: user.stripe_subscription_id || null,
-    });
-  } catch (err) {
-    console.error('[stripe/status]', err.message);
-    return res.status(500).json({ error: 'Failed to load subscription status' });
-  }
-});
-
-// GET /api/stripe/pricing — public pricing info (no auth required)
-router.get('/pricing', (req, res) => {
-  res.json({
-    plans: [
-      {
-        id: 'monthly',
-        name: PRICING.monthly.label,
-        price: PRICING.monthly.display,
-        amount_cents: PRICING.monthly.amount,
-        interval: PRICING.monthly.interval,
-      },
-      {
-        id: 'annual',
-        name: PRICING.annual.label,
-        price: PRICING.annual.display,
-        amount_cents: PRICING.annual.amount,
-        interval: PRICING.annual.interval,
-        savings: PRICING.annual.savings,
-      },
-    ],
-    features: [
-      'Unlimited AI coaching',
-      'Exercise substitutions',
-      'Full recovery dashboard',
-      'Goal cascades',
-      'WHOOP & Oura sync',
-      'Unlimited seasonal challenges',
-      'Full AI weekly recap analysis',
-    ],
-  });
+router.get('/pricing', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(await getOfferCatalog());
 });
 
 router._test = { initializePaymentSheet };

@@ -5,7 +5,7 @@ import api from '../lib/api'
 import { isLoggedIn } from '../lib/auth'
 import { getAuthSession, isAuthSessionCurrent, subscribeAuthSession } from '../lib/tokenStore'
 
-const FREE = { accessSession: null, isPro: false, subscriptionStatus: '', trialEndsAt: null, accessSource: 'free', paidTier: null }
+const FREE = { accessSession: null, isPro: false, subscriptionStatus: '', trialEndsAt: null, accessSource: 'free', paidTier: null, accessReason: null }
 const ProContext = createContext({ ...FREE, loading: true, error: '', refreshPro: async () => false })
 
 export function ProProvider({ children }) {
@@ -34,9 +34,12 @@ export function ProProvider({ children }) {
         if (typeof user?.entitlement?.effectivePremiumAccess !== 'boolean') throw new Error('Missing entitlement')
         const entitlement = user.entitlement
         const pro = entitlement.effectivePremiumAccess === true
+        const validSources = pro ? ['subscription', 'beta', 'trial', 'comp'] : ['free']
+        if (!validSources.includes(entitlement.accessSource)) throw new Error('Inconsistent entitlement')
         setState({ accessSession: session, isPro: pro, loading: false, error: '',
-          subscriptionStatus: String(user.subscription_status || '').toLowerCase(),
-          trialEndsAt: user.subscription_ends_at || null,
+          accessReason: entitlement.reason || null,
+          subscriptionStatus: String(entitlement.paidStatus || user.subscription_status || '').toLowerCase(),
+          trialEndsAt: entitlement.accessSource === 'trial' ? user.subscription_ends_at || null : null,
           accessSource: entitlement.accessSource || 'free', paidTier: entitlement.paidTier || null })
         return pro
       } catch {

@@ -4,7 +4,6 @@ import { Link } from 'react-router'
 import { Activity, AlertTriangle, Brain, Dumbbell, Flame, Gauge, Ruler, Timer, Trophy, X } from 'lucide-react'
 import api from '../lib/api'
 import LoadingRunner from '../components/LoadingRunner'
-import { useProContext } from '../context/ProContext'
 import ProGate from '../components/ProGate'
 import AiGuidanceNote from '../components/AiGuidanceNote'
 import useDialogFocus from '../lib/useDialogFocus'
@@ -140,7 +139,6 @@ export function WeeklyRecapDialog({ open, data, onClose }) {
 }
 
 export default function WeeklyRecap() {
-  const { isPro, loading: proLoading } = useProContext()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
 
@@ -153,7 +151,7 @@ export default function WeeklyRecap() {
   }, [])
 
   return (
-    <ProGate isPro={isPro} loading={proLoading} message="Weekly Recap is a Pro feature">
+    <ProGate message="Weekly Recap is a Pro feature">
       <div className="space-y-4">
         {loading ? <LoadingRunner message="Loading weekly recap" /> : <WeeklyRecapPresenter data={data} />}
         {!loading && (

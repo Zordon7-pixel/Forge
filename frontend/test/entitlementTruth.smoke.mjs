@@ -4,8 +4,10 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import {
+  availableOffers,
   BETA_ACCESS_COPY,
   entitlementPresentation,
+  freeAccessNotice,
 } from '../src/lib/entitlementPresentation.js'
 
 const require = createRequire(import.meta.url)
@@ -139,6 +141,36 @@ check(proCopy.kind === 'subscription' && /Forged Hybrid Pro/.test(proCopy.title)
 check(agencyCopy.kind === 'subscription' && /Forged Hybrid Agency/.test(agencyCopy.title), 'frontend chooses paid Agency copy for an Agency subscription')
 check(freeCopy.kind === 'free' && /Free tier/.test(freeCopy.detail), 'frontend retains the genuine-free upgrade presentation')
 
+const now = new Date('2027-01-01T00:00:00Z')
+for (const [status, expires, kind, copy] of [
+  ['trialing', '2027-02-01', 'trial', /trial is active/],
+  ['comp', '2027-02-01', 'comp', /complimentary Pro access/],
+  ['comp', '2026-12-31', 'free', /complimentary access has expired/],
+  ['past_due', null, 'free', /past due/],
+  ['cancelled', null, 'free', /cancelled/],
+]) {
+  const decision = resolveEntitlement(
+    { subscription_status: status, subscription_ends_at: expires, is_pro: 1 },
+    { betaEnabled: false, now }
+  )
+  const ui = entitlementPresentation(decision)
+  check(ui.kind === kind && decision.effectivePremiumAccess === (kind !== 'free'), status + ' agrees with access')
+  check(!decision.isPaid && decision.paidTier === null, status + ' is not a sale')
+  check(copy.test(freeAccessNotice(decision.reason) || ui.title), status + ' explains the server decision')
+}
+
+const { getOfferCatalog } = require('../../backend/src/lib/offerCatalog')
+const verified = await getOfferCatalog({ STRIPE_PRICE_ID: 'price_test' }, () => ({
+  prices: { retrieve: async id => ({ id, active: true, currency: 'eur', unit_amount: 1234, recurring: { interval: 'year' } }) },
+}))
+check(verified.offers.length === 1 && availableOffers(verified)[0] === verified.offers[0], 'display the server offer verbatim')
+for (const invalid of [
+  null, { plans: verified.offers }, { ...verified, purchasesAvailable: false },
+  { purchasesAvailable: true, offers: [null, {}, { ...verified.offers[0], price: ' ' }] },
+]) {
+  check(availableOffers(invalid).length === 0, 'unavailable or malformed offers have no fallback')
+}
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const read = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf8')
 const authRoute = read('backend/src/routes/auth.js')
@@ -155,5 +187,10 @@ check([runsRoute, workoutsRoute].every((source) => /canUseAiFeedback\(resolveEnt
 check([premiumGate, routesRoute].every((source) => /resolveEntitlement\(user\)\.effectivePremiumAccess/.test(source)), 'premium gates consume canonical entitlement access')
 check(/api\.get\('\/auth\/me'\s*[,)]/.test(proContext) && /const entitlement = user\.entitlement/.test(proContext) && /const pro = entitlement\.effectivePremiumAccess === true/.test(proContext) && /accessSource: entitlement\.accessSource \|\| 'free'/.test(proContext), 'frontend access context consumes canonical server entitlement')
 check(/entitlementPresentation\(\{ accessSource, paidTier \}\)/.test(upgrade), 'upgrade page renders from explicit entitlement source and paid tier')
+
+for (const file of ['backend/src/lib/offerCatalog.js', 'backend/src/routes/stripe.js', 'backend/src/routes/payments.js',
+  'backend/src/middleware/aiLimit.js', 'frontend/src/pages/Upgrade.jsx', 'frontend/src/components/ProGate.jsx']) {
+  check(!/\$\d|\bunlimited\b|trial_period_days|\d+[ -]day (free )?trial/i.test(read(file)), file + ' has no fixed offer claims')
+}
 
 console.log(`ENTITLEMENT TRUTH SMOKE OK (${passed})`)
