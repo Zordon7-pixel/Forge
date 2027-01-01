@@ -66,7 +66,10 @@ replace('../src/db', {
   dbAll: async (sql, params) => read('all', sql, params),
   dbRun: deny, withTransaction: deny, withPlanningInputMutation: deny,
   runWithUserContext: (id, next) => id === f.owner ? next() : deny('owner'),
-  async withUserMutation(id, fn) {
+  async withUserMutation(id, fn, options) {
+    if (options?.userLock === 'update') {
+      return require('./helpers/aiUsageFixture')(() => f, f.callType, deny)(id, fn, options);
+    }
     if (id !== f.owner || !f.saving) return deny('unguarded mutation');
     db.exec('BEGIN');
     try {
@@ -134,9 +137,11 @@ const full = [push, dead, squat, upper[3]];
 const routes = ['/lift-plan', '/workout', '/workout-recommendation'];
 async function workout(url, expected, answer = full, bodyPart = 'chest') {
   const images = f.images;
+  f.callType = url.slice(1).replaceAll('-', '_');
   f.answer = answer;
   const { status, data } = await request(url === routes[2] ? 'GET' : 'POST', url,
     { bodyPart, timeAvailable: '30', exercise: push.name, equipment: ['gym'] });
+  assert.equal(f.reservations || 0, f.prompts.length, 'meter only new inference');
   assert.ok([expected].flat().includes(status), JSON.stringify({ url, expected, status, data }));
   if (status !== 200) assert.equal(f.images, images);
   else assert.deepEqual((data.plan?.exercises || data.recommendation.main).map(e => e.name), answer.map(e => e.name));

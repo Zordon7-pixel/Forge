@@ -38,12 +38,6 @@ replace('../src/middleware/auth', (req, res, next) => {
   req.user = { id: f.owner };
   next();
 });
-// Isolate the advice handler from the existing quota middleware's usage accounting.
-replace('../src/middleware/aiLimit', { checkAiLimit: kind => {
-  assert.equal(kind, 'adjust_today');
-  return (req, res, next) => next();
-} });
-
 function read(key, sql, params, value) {
   f.reads.push({ key, sql, params, owner: f.owner });
   const occurrence = f.reads.filter(r => r.key === key).length;
@@ -70,7 +64,8 @@ replace('../src/db', {
     const rows = f[key].filter(row => row.date >= params[1] && row.date <= params[2]);
     return read(key, sql, params, rows);
   },
-  dbRun: rejectOperation, withTransaction: rejectOperation, withUserMutation: rejectOperation,
+  dbRun: rejectOperation, withTransaction: rejectOperation,
+  withUserMutation: require('./helpers/aiUsageFixture')(() => f, 'adjust_today', rejectOperation),
   withPlanningInputMutation: rejectOperation,
 });
 
@@ -98,6 +93,7 @@ async function request(header = local) {
     router.handle(req, res, error => reject(error || new Error('Route was not handled')));
   });
   assert.deepEqual(forbidden, []);
+  assert.equal(f.reservations || 0, f.prompts.length, 'meter only new inference');
   for (const { sql, params, owner } of f.reads.slice(before)) {
     assert.match(sql, /^SELECT /);
     assert.doesNotMatch(sql, /\b(INSERT|UPDATE|DELETE|MERGE|ALTER|DROP)\b|;|synthetic-|foreign/);

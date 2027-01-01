@@ -489,7 +489,7 @@ Under 80 words. No headers. No bullet points. Acknowledge how this session affec
   }
 }
 
-async function generateRunBrief({ run, profile, recentRuns, recentLifts, userId }) {
+async function generateRunBrief({ run, profile, recentRuns, recentLifts, userId }, beforeInference) {
   try {
     const passiveRun = passiveRunInput(run);
     const passiveRecentRuns = (recentRuns || []).slice(0, 5).map(passiveRunInput);
@@ -498,6 +498,7 @@ async function generateRunBrief({ run, profile, recentRuns, recentLifts, userId 
     if (cached) return cached;
 
     const prompt = `Return JSON only with keys: why, effort, bpmRange, cadence. Athlete ${sanitize(profile?.name, 50) || 'athlete'} goal ${sanitize(profile?.goal_type, 30) || 'fitness'}. Latest planned/session run: ${JSON.stringify(sanitizeObj(passiveRun))}. Recent runs: ${JSON.stringify(sanitizeObj(passiveRecentRuns))}. Recent workouts: ${JSON.stringify(sanitizeObj((recentLifts || []).slice(0,3)))}.`;
+    if (beforeInference && !await beforeInference()) return null;
     const msg = await getClient().messages.create({ model: 'frequent', max_tokens: 220, messages: [{ role: 'user', content: prompt }] });
     const text = msg.content?.[0]?.text || '{}';
     const jsonMatch = text.match(/\{[\s\S]*\}/);
@@ -510,7 +511,7 @@ async function generateRunBrief({ run, profile, recentRuns, recentLifts, userId 
   }
 }
 
-async function selectLiftPlan({ request, menu, cacheKey, anchor, sets, runs }) {
+async function selectLiftPlan({ request, menu, cacheKey, anchor, sets, runs }, beforeInference) {
   const cached = getCached(cacheKey);
   let selection = cached;
   if (cached === null) {
@@ -524,6 +525,7 @@ Use 2 or 3 numeric sets per movement, at most 8 sets total. Sum sets * secondsPe
 Include the requested target, or both legs and upper body for full. Do not output targets, secondsPerSet or other fields.
 Menu: ${JSON.stringify(menu)}
 ${context}`;
+    if (beforeInference && !await beforeInference()) return null;
     const msg = await getClient().messages.create({
       model: 'frequent', max_tokens: anchor ? 700 : 650, messages: [{ role: 'user', content: prompt }],
     });
@@ -535,7 +537,7 @@ ${context}`;
   return plan;
 }
 
-async function generateLiftPlan({ bodyPart, timeAvailable, recentSets, recentRuns, userId, safety }) {
+async function generateLiftPlan({ bodyPart, timeAvailable, recentSets, recentRuns, userId, safety }, beforeInference) {
   try {
     const request = liftRequest(bodyPart, timeAvailable);
     if (safety?.runDay && ['legs', 'full'].includes(bodyPart)) return null;
@@ -544,14 +546,14 @@ async function generateLiftPlan({ bodyPart, timeAvailable, recentSets, recentRun
     const sets = recentSets.slice(0, 12);
     const runs = recentRuns.slice(0, 4).map(passiveRunInput);
     const cacheKey = makeCacheKey('lift-plan', { userId, request, safety, sets, runs });
-    return await selectLiftPlan({ request, menu, cacheKey, sets, runs });
+    return await selectLiftPlan({ request, menu, cacheKey, sets, runs }, beforeInference);
   } catch {
     console.error('[generateLiftPlan] could not obtain a valid selection');
     return null;
   }
 }
 
-async function generateSessionFeedback({ sessionType, sessionData, profile, userId }) {
+async function generateSessionFeedback({ sessionType, sessionData, profile, userId }, beforeInference) {
   try {
     const cacheKey = makeCacheKey('session-feedback', { userId, sessionType, sessionData });
     const cached = getCached(cacheKey);
@@ -568,6 +570,7 @@ Rules:
 - didWell: 1 sentence — call out one specific thing from the data that was genuinely good.
 - suggestion: 1 sentence — one concrete, actionable thing for the next session.
 - recovery: exactly one of: "easy day", "rest", "can train hard tomorrow"`;
+    if (beforeInference && !await beforeInference()) return null;
     const msg = await getClient().messages.create({
       model: 'frequent',
       max_tokens: 260,
@@ -584,7 +587,7 @@ Rules:
   }
 }
 
-async function generateWorkoutRecommendation({ profile, recentRuns, recentWorkouts, todayTraining, userId, safety }) {
+async function generateWorkoutRecommendation({ profile, recentRuns, recentWorkouts, todayTraining, userId, safety }, beforeInference) {
   try {
     const available = liftMenu(userId, safety);
     if (!available || todayTraining?.date !== safety.planningDateLocal
@@ -615,6 +618,7 @@ Goal: ${goal}
 Today's scheduled training: ${JSON.stringify(sanitizeObj(todayTraining))}
 Recent runs: ${JSON.stringify(sanitizeObj(runs))}
 Recent completed workouts with exercise content: ${JSON.stringify(sanitizeObj(recentWorkouts))}`;
+      if (beforeInference && !await beforeInference()) return null;
       const msg = await getClient().messages.create({
         model: 'frequent', max_tokens: 1600, messages: [{ role: 'user', content: prompt }],
       });
@@ -634,7 +638,7 @@ Recent completed workouts with exercise content: ${JSON.stringify(sanitizeObj(re
   }
 }
 
-async function generateBodyPartWorkout({ bodyPart, exercise, userId, safety }) {
+async function generateBodyPartWorkout({ bodyPart, exercise, userId, safety }, beforeInference) {
   try {
     // Manual LogLift sends no time budget and starts the session with the
     // typed exercise. Resolve it to an owned catalog entry before inference.
@@ -647,7 +651,7 @@ async function generateBodyPartWorkout({ bodyPart, exercise, userId, safety }) {
     if (!anchor || (bodyPart !== 'full' && !anchor.targets.includes(bodyPart))) return null;
 
     const cacheKey = makeCacheKey('body-part-workout', { userId, request, safety, anchor: anchor.name });
-    const plan = await selectLiftPlan({ request, menu, cacheKey, anchor: anchor.name });
+    const plan = await selectLiftPlan({ request, menu, cacheKey, anchor: anchor.name }, beforeInference);
     if (!plan) return null;
     return {
       workoutName: plan.workoutName,
@@ -844,7 +848,7 @@ Find 2-3 alternative exercises that target the same primary muscle groups with a
   }
 }
 
-async function generateRecoveryAdjustment({ readinessScore, recentLoad, profile, userId, planningDateLocal, safetyKey }) {
+async function generateRecoveryAdjustment({ readinessScore, recentLoad, profile, userId, planningDateLocal, safetyKey }, beforeInference) {
   try {
     // Only the route's verified, clear snapshot is eligible for advice.
     if (!planningDateLocal || !safetyKey) return null;
@@ -867,6 +871,7 @@ Rules:
 - skip_reason: if passive readiness is available and below 30, provide a reason to skip. Otherwise null.
 - If passive readiness is unavailable, say it is unavailable and do not ask for a check-in.`;
 
+    if (beforeInference && !await beforeInference()) return null;
     const msg = await getClient().messages.create({
       model: 'frequent',
       max_tokens: 300,
@@ -884,7 +889,7 @@ Rules:
   }
 }
 
-async function generatePostSessionInsight({ sessionType, comparisons, profile, userId }) {
+async function generatePostSessionInsight({ sessionType, comparisons, profile, userId }, beforeInference) {
   try {
     const cacheKey = makeCacheKey('post-session-insight', { userId, sessionType, comparisons });
     const cached = getCached(cacheKey);
@@ -921,6 +926,7 @@ Rules:
 - End with one concrete observation about what to focus on next
 - Under 60 words. No headers. No bullet points.`;
 
+    if (beforeInference && !await beforeInference()) return null;
     const msg = await getClient().messages.create({
       model: 'frequent',
       max_tokens: 180,

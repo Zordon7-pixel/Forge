@@ -83,7 +83,9 @@ global.fetch = () => unexpected('network');
 replace('../src/db', {
   dbGet: async (sql, params) => read('get', sql, params),
   dbAll: async (sql, params) => read('all', sql, params),
-  dbRun: unexpected, withTransaction: unexpected, withUserMutation: unexpected, withPlanningInputMutation: unexpected,
+  dbRun: unexpected, withTransaction: unexpected,
+  withUserMutation: require('./helpers/aiUsageFixture')(() => f, 'lift_plan', unexpected),
+  withPlanningInputMutation: unexpected,
   runWithUserContext: (id, next) => id === f.owner ? next() : unexpected('wrong owner'),
 });
 replace('../src/lib/exerciseImageRequests', {
@@ -113,6 +115,7 @@ async function request(header = local, body = {}) {
     router.handle(req, res, err => reject(err || new Error('Missing lift route')));
   });
   assert.deepEqual(forbidden, []);
+  assert.equal(f.reservations || 0, f.prompts.length, 'meter only new inference');
   if (status !== 200) {
     assert.equal(f.images.length, images, 'no image on rejection');
     assert.deepEqual(Object.keys(data), ['error']);

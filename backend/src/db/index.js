@@ -252,9 +252,8 @@ async function initDb() {
       await client.query(migration);
     }
     await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_friend_handle_lower ON users (LOWER(friend_handle)) WHERE friend_handle IS NOT NULL');
-    await client.query("UPDATE users SET subscription_status = 'free' WHERE subscription_status IS NULL");
-    await client.query("UPDATE users SET subscription_status = 'pro' WHERE subscription_status IN ('active', 'trialing')");
-    await client.query("UPDATE users SET subscription_status = 'cancelled' WHERE subscription_status IN ('canceled', 'past_due', 'unpaid')");
+    // Preserve the original subscription status across restarts. In particular,
+    // converting trialing to pro would report a trial as a paid subscription.
     console.log('✅ Schema migration: users table columns ensured');
 
     await client.query(`

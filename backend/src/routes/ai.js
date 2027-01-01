@@ -3,6 +3,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { v4: uuidv4 } = require('uuid');
 const { dbGet, dbAll, dbRun, withUserMutation } = require('../db');
 const auth = require('../middleware/auth');
+const { generateMetered, usageUnavailable } = require('../middleware/aiLimit');
 const { generateRunBrief, generateLiftPlan, generateWorkoutRecommendation, generateSessionFeedback, generateBodyPartWorkout, generatePostSessionInsight } = require('../services/ai');
 const { requestImagesForWorkoutItems } = require('../lib/exerciseImageRequests');
 const { isRunActivity, runActivitySql } = require('../lib/runActivity');
@@ -107,13 +108,21 @@ router.put('/lift-equipment', auth, async (req, res) => {
   }
 });
 
+async function readAiProfile(userId) {
+  try {
+    return await dbGet('SELECT * FROM users WHERE id=?', [userId]);
+  } catch (err) {
+    console.error('AI profile lookup failed', err.code);
+    return null;
+  }
+}
+
 router.post('/session-feedback', auth, async (req, res) => {
   try {
     const { sessionType, sessionId } = req.body || {};
     const athleteId = req.user.id;
     if (!sessionType || !sessionId) return res.status(400).json({ error: 'sessionType and sessionId are required' });
 
-    const profile = await dbGet('SELECT * FROM users WHERE id=?', [athleteId]);
     let sessionData = null;
 
     if (sessionType === 'run') {
@@ -128,7 +137,12 @@ router.post('/session-feedback', auth, async (req, res) => {
 
     if (!sessionData) return res.status(404).json({ error: 'Session not found' });
 
-    const feedback = await generateSessionFeedback({ sessionType, sessionData, profile, userId: athleteId });
+    const profile = await readAiProfile(athleteId);
+    if (!profile) return res.status(usageUnavailable.status).json(usageUnavailable.body);
+    const { value: feedback, denied } = await generateMetered('session_feedback', generateSessionFeedback, {
+      sessionType, sessionData, profile, userId: athleteId,
+    });
+    if (denied) return res.status(denied.status).json(denied.body);
     if (!feedback) {
       return res.json({
         feedback: {
@@ -153,7 +167,6 @@ router.post('/post-session-insight', auth, async (req, res) => {
     const athleteId = req.user.id;
     if (!sessionType || !sessionId) return res.status(400).json({ error: 'sessionType and sessionId are required' });
 
-    const profile = await dbGet('SELECT * FROM users WHERE id=?', [athleteId]);
     let comparisons = null;
 
     if (sessionType === 'run') {
@@ -298,7 +311,12 @@ router.post('/post-session-insight', auth, async (req, res) => {
       return res.status(400).json({ error: 'sessionType must be run or lift' });
     }
 
-    const insight = await generatePostSessionInsight({ sessionType, comparisons, profile, userId: athleteId });
+    const profile = await readAiProfile(athleteId);
+    if (!profile) return res.status(usageUnavailable.status).json(usageUnavailable.body);
+    const { value: insight, denied } = await generateMetered('post_session_insight', generatePostSessionInsight, {
+      sessionType, comparisons, profile, userId: athleteId,
+    });
+    if (denied) return res.status(denied.status).json(denied.body);
     res.json({
       insight: insight || 'Session logged. Keep stacking consistent work.',
       comparisons,
@@ -314,11 +332,12 @@ router.get('/run-brief', auth, async (req, res) => {
     const { sessionId } = req.query;
     const [run, profile, recentRuns, recentLifts] = await Promise.all([
       sessionId ? dbGet(`SELECT ${PASSIVE_RUN_COACHING_COLUMNS} FROM runs WHERE id=? AND user_id=?`, [sessionId, req.user.id]) : Promise.resolve(null),
-      dbGet('SELECT * FROM users WHERE id=?', [req.user.id]),
+      readAiProfile(req.user.id),
       dbAll(`SELECT ${PASSIVE_RUN_COACHING_COLUMNS} FROM runs WHERE user_id=? AND ${runActivitySql()} ORDER BY date DESC, created_at DESC LIMIT 8`, [req.user.id]),
       dbAll('SELECT * FROM workout_sessions WHERE user_id=? AND ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 5', [req.user.id])
     ]);
 
+    if (!profile) return res.status(usageUnavailable.status).json(usageUnavailable.body);
     const fallback = {
       why: 'This run supports your weekly progression while managing fatigue.',
       effort: 'Easy',
@@ -326,7 +345,10 @@ router.get('/run-brief', auth, async (req, res) => {
       cadence: '170–175 spm'
     };
 
-    const brief = await generateRunBrief({ run, profile, recentRuns, recentLifts, userId: req.user.id });
+    const { value: brief, denied } = await generateMetered('run_brief', generateRunBrief, {
+      run, profile, recentRuns, recentLifts, userId: req.user.id,
+    });
+    if (denied) return res.status(denied.status).json(denied.body);
     res.json(brief ? { ...brief, source: 'ai' } : { ...fallback, source: 'fallback' });
   } catch (err) {
     console.error('Error generating run brief:', err.message);
@@ -360,7 +382,10 @@ router.post('/lift-plan', auth, async (req, res) => {
     }
     if (!Array.isArray(recentSets) || !Array.isArray(recentRuns)) throw new Error('Missing training history');
 
-    const plan = await generateLiftPlan({ bodyPart, timeAvailable, recentSets, recentRuns, userId, safety });
+    const { value: plan, denied } = await generateMetered('lift_plan', generateLiftPlan, {
+      bodyPart, timeAvailable, recentSets, recentRuns, userId, safety,
+    });
+    if (denied) return res.status(denied.status).json(denied.body);
     if (!await liftSafetyUnchanged(safety)) {
       return res.status(409).json({ error: 'Lift safety information changed. Please try again.' });
     }
@@ -419,10 +444,11 @@ router.get('/workout-recommendation', auth, async (req, res) => {
       buildCompletedWorkoutHistory(recentSessions, recentSets)
     );
 
-    const selectedRecommendation = await generateWorkoutRecommendation({
+    const { value: selectedRecommendation, denied } = await generateMetered('workout_recommendation', generateWorkoutRecommendation, {
       userId, safety, profile, recentRuns, recentWorkouts: recentCompletedWorkouts,
       todayTraining: training.todayTraining,
     });
+    if (denied) return res.status(denied.status).json(denied.body);
 
     // A cache hit and an invalid selection both require a fresh safety read.
     // Leave no asynchronous work between the final check and delivery.
@@ -458,7 +484,11 @@ router.post('/workout', auth, async (req, res) => {
       return res.status(409).json({ error: 'Current injury or equipment information does not support a workout.' });
     }
 
-    recommendation = await generateBodyPartWorkout({ bodyPart, exercise, userId, safety });
+    const { value: workout, denied } = await generateMetered('workout', generateBodyPartWorkout, {
+      bodyPart, exercise, userId, safety,
+    });
+    if (denied) return res.status(denied.status).json(denied.body);
+    recommendation = workout;
     if (!await liftSafetyUnchanged(safety)) {
       return res.status(409).json({ error: 'Lift safety information changed. Please try again.' });
     }

@@ -25,7 +25,8 @@ const backendPackage = require('../../package.json');
 const { WAIVER_VERSION } = require('../lib/waiverText');
 const { runActivitySql } = require('../lib/runActivity');
 const { cleanupOwnedSocialChallenges } = require('../lib/challengeOwnership');
-const { aiUsageWindows, resolveEntitlement } = require('../lib/betaAccess');
+const { usageUnavailable } = require('../middleware/aiLimit');
+const { ACCESS_QUERY, aiUsageWindows, readAiEntitlement, resolveEntitlement } = require('../lib/betaAccess');
 const { normalizeTrainingDays } = require('../lib/runSchedule');
 const { resolveAssignedPlanForDate } = require('../lib/planAssignmentLifecycle');
 const { requestPlanningDate } = require('../lib/requestPlanningDate');
@@ -208,6 +209,11 @@ router.get('/me', auth, async (req, res) => {
        LIMIT 1`,
       [req.user.id, 'medical_waiver', WAIVER_VERSION]
     );
+    // Quota outages must not take the profile or non-metered features offline.
+    const entitlement = await readAiEntitlement(dbGet, user.id, user).catch(err => {
+      console.error('Profile AI usage unavailable', err.code);
+      return resolveEntitlement(user);
+    });
     const normalized = {
       ...user,
       weekly_miles: user.weekly_miles_current,
@@ -222,9 +228,10 @@ router.get('/me', auth, async (req, res) => {
       injury_description: user.injury_description || '',
       injury_date: user.injury_date || '',
       injury_limitations: user.injury_limitations || '',
-      is_pro: !!user.is_pro,
+      // The legacy profile flag excludes beta grants and must not revive expired access.
+      is_pro: entitlement.effectivePremiumAccess && entitlement.accessSource !== 'beta',
       subscription_status: user.subscription_status || 'free',
-      entitlement: resolveEntitlement(user),
+      entitlement,
       waiver_current: !!waiver
     };
     res.json({ user: normalized });
@@ -556,18 +563,13 @@ router.get('/me/streak', auth, async (req, res) => {
 
 router.get('/me/ai-usage', auth, async (req, res) => {
   try {
-    const windows = aiUsageWindows();
-    const user = await dbGet(
-      'SELECT is_pro, subscription_status FROM users WHERE id = ?',
-      [req.user.id]
-    );
+    const now = new Date();
+    const windows = aiUsageWindows(now);
+    const user = await dbGet(ACCESS_QUERY, [req.user.id]);
     if (!user) return res.status(404).json({ error: 'User not found' });
-    const entitlement = resolveEntitlement(user);
-
-    const [dailyRow, monthlyRow] = await Promise.all([
-      dbGet('SELECT COUNT(*) as cnt FROM ai_usage WHERE user_id = ? AND created_at >= ?', [req.user.id, windows.dailyStart]),
-      dbGet('SELECT COUNT(*) as cnt FROM ai_usage WHERE user_id = ? AND created_at >= ?', [req.user.id, windows.monthlyStart])
-    ]);
+    const entitlement = await readAiEntitlement(dbGet, req.user.id, user, now);
+    const { dailyUsed, monthlyUsed, allowed } = entitlement.usageAllowance;
+    if (allowed === null) return res.status(usageUnavailable.status).json(usageUnavailable.body);
 
     res.json({
       is_pro: entitlement.effectivePremiumAccess,
@@ -576,17 +578,20 @@ router.get('/me/ai-usage', auth, async (req, res) => {
       paid_tier: entitlement.paidTier,
       entitlement,
       daily: {
-        used: Number(dailyRow?.cnt || 0),
+        used: dailyUsed,
         limit: entitlement.dailyAiLimit,
         resets_at: windows.dailyResetAt,
       },
       monthly: {
-        used: Number(monthlyRow?.cnt || 0),
+        used: monthlyUsed,
         limit: entitlement.monthlyAiLimit,
         resets_at: windows.monthlyResetAt,
       }
     });
-  } catch (err) { res.status(500).json({ error: 'AI usage fetch failed' }); }
+  } catch (err) {
+    console.error('AI usage lookup failed', err.code);
+    res.status(usageUnavailable.status).json(usageUnavailable.body);
+  }
 });
 
 function isMissingOptionalExportTable(dataset, error) {

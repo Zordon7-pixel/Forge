@@ -1,5 +1,5 @@
 const { dbGet } = require('../db');
-const { resolveEntitlement } = require('../lib/betaAccess');
+const { ACCESS_QUERY, resolveEntitlement } = require('../lib/betaAccess');
 
 /**
  * Middleware that blocks free-tier users from premium-only routes.
@@ -8,10 +8,7 @@ const { resolveEntitlement } = require('../lib/betaAccess');
 function requirePremium(featureName) {
   return async (req, res, next) => {
     try {
-      const user = await dbGet(
-        'SELECT is_pro, subscription_status FROM users WHERE id = ?',
-        [req.user.id]
-      );
+      const user = await dbGet(ACCESS_QUERY, [req.user.id]);
       if (resolveEntitlement(user).effectivePremiumAccess) return next();
 
       return res.status(402).json({

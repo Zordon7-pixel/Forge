@@ -9,6 +9,14 @@ export function entitlementPresentation({ accessSource, paidTier } = {}) {
     }
   }
 
+  if (accessSource === 'trial' || accessSource === 'comp') {
+    return {
+      kind: accessSource,
+      title: accessSource === 'trial' ? 'Your Pro trial is active' : 'You have complimentary Pro access',
+      detail: 'Apple Health sync and premium insights are unlocked.',
+    }
+  }
+
   if (accessSource === 'subscription') {
     const tierName = paidTier === 'agency' ? 'Agency' : 'Pro'
     return {

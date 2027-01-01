@@ -86,7 +86,9 @@ replace('../src/db', {
   dbGet: async (sql, params) => read('get', sql, params),
   dbAll: async (sql, params) => read('all', sql, params),
   runWithUserContext: (id, next) => id === f.owner ? next() : deny('wrong owner'),
-  dbRun: deny, withTransaction: deny, withUserMutation: deny, withPlanningInputMutation: deny,
+  dbRun: deny, withTransaction: deny,
+  withUserMutation: require('./helpers/aiUsageFixture')(() => f, 'workout_recommendation', deny),
+  withPlanningInputMutation: deny,
 });
 replace('../src/lib/exerciseImageRequests', {
   requestImagesForWorkoutItems: deny, requestExerciseImageIfMissing: deny,
@@ -115,6 +117,7 @@ async function request(expected, header = local, queryDate = utc) {
     router.handle(req, res, err => reject(err || new Error('Missing recommendation route')));
   });
   assert.deepEqual(forbidden, []);
+  assert.equal(f.reservations || 0, f.prompts.length, 'meter only new inference');
   assert.equal(status, expected, JSON.stringify(data));
   assert.match(cacheControl, /no-store/);
   assert.doesNotMatch(JSON.stringify(data), /Trap Bar Deadlift|Low Box Jump|private|ignore pain|foreign|synthetic-/i);

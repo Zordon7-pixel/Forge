@@ -77,7 +77,9 @@ replace('../src/db', {
   dbGet: async (sql, params) => read('get', sql, params),
   dbAll: async (sql, params) => read('all', sql, params),
   runWithUserContext: (id, next) => id === f.owner ? next() : deny('wrong owner'),
-  dbRun: deny, withTransaction: deny, withUserMutation: deny, withPlanningInputMutation: deny,
+  dbRun: deny, withTransaction: deny,
+  withUserMutation: require('./helpers/aiUsageFixture')(() => f, 'workout', deny),
+  withPlanningInputMutation: deny,
 });
 replace('../src/lib/exerciseImageRequests', {
   requestExerciseImageIfMissing: deny,
@@ -108,6 +110,7 @@ async function request(expected, body = {}, header = local) {
     router.handle(req, res, err => reject(err || new Error('Missing workout route')));
   });
   assert.deepEqual(forbidden, []);
+  assert.equal(f.reservations || 0, f.prompts.length, 'meter only new inference');
   assert.equal(status, expected, JSON.stringify(data));
   assert.doesNotMatch(JSON.stringify(data), /Trap Bar Deadlift|Low Box Jump|private|ignore pain/i);
   if (status !== 200) {

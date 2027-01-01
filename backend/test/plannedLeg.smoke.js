@@ -30,7 +30,7 @@ let groups = 0;
 function ok(name) { groups++; console.log(`PASS ${name}`); }
 function sqliteFixture(file = ':memory:') {
   const db = new DatabaseSync(file);
-  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, is_pro INTEGER DEFAULT 1, subscription_status TEXT)');
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, is_pro INTEGER DEFAULT 1, subscription_status TEXT, subscription_ends_at TEXT)');
   let time = Date.parse('2026-10-20T12:00:00Z');
   const query = async (method, sql, args = []) => {
     if (sql.includes(' AS now_ms')) return { now_ms: time };
@@ -554,7 +554,7 @@ async function postgresSuite() {
     process.env.DATABASE_URL = `postgresql://synthetic_ors@localhost/postgres?host=${encodeURIComponent(dir)}&port=55439`;
     delete require.cache[require.resolve('../src/db')];
     const adapter = require('../src/db');
-    await adapter.dbRun('CREATE TABLE users(id TEXT PRIMARY KEY, is_pro INTEGER DEFAULT 1, subscription_status TEXT)');
+    await adapter.dbRun('CREATE TABLE users(id TEXT PRIMARY KEY, is_pro INTEGER DEFAULT 1, subscription_status TEXT, subscription_ends_at TEXT)');
     await adapter.withTransaction(installPlanningStore);
     for (let i = 0; i < 12; i++) await adapter.dbRun('INSERT INTO users(id) VALUES (?)', [`u${i}`]);
     const realTime = await createPlanningStore(adapter).now();

@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const { dbGet, dbAll } = require('../db');
 const auth = require('../middleware/auth');
-const { betaAccessEnabled } = require('../lib/betaAccess');
+const { ACCESS_QUERY, resolveEntitlement } = require('../lib/betaAccess');
 const { generateWeeklyInsight } = require('../services/ai');
 const { runActivitySql } = require('../lib/runActivity');
 
@@ -246,8 +246,8 @@ async function buildRecap(userId, start, end, prevStart, prevEnd) {
 // GET /api/recap/weekly
 router.get('/weekly', auth, async (req, res) => {
   try {
-    const user = await dbGet('SELECT is_pro FROM users WHERE id = ?', [req.user.id]);
-    const isPro = !!user?.is_pro || betaAccessEnabled();
+    const user = await dbGet(ACCESS_QUERY, [req.user.id]);
+    const isPro = resolveEntitlement(user).effectivePremiumAccess;
     const recap = await buildWeeklyRecap(req.user.id, { isPro });
     recap.is_pro = isPro;
     res.json(recap);

@@ -4,7 +4,7 @@ const auth = require('../middleware/auth');
 const { v4: uuidv4 } = require('uuid');
 const { generateExerciseSubstitutions, generateRecoveryAdjustment, generateNextGoalSuggestions, sanitize } = require('../services/ai');
 const { requirePremium } = require('../middleware/premiumGate');
-const { checkAiLimit } = require('../middleware/aiLimit');
+const { generateMetered } = require('../middleware/aiLimit');
 const { buildHealthSignals } = require('../lib/healthSignals');
 const { applyInterference } = require('../services/interference');
 const { isRunActivity, runActivitySql } = require('../lib/runActivity');
@@ -84,7 +84,7 @@ const { requestPlanningDate } = require('../lib/requestPlanningDate');
 const { addDays } = require('../lib/recentRunLoad');
 const { readAdjustmentSafety, heldAdjustment } = require('../lib/adjustTodaySafety');
 
-router.post('/adjust-today', auth, checkAiLimit('adjust_today'), async (req, res) => {
+router.post('/adjust-today', auth, async (req, res) => {
   try {
     const userId = req.user.id;
     const planningDateLocal = requestPlanningDate(req, { bodyKeys: [], queryKeys: [] });
@@ -101,7 +101,7 @@ router.post('/adjust-today', auth, checkAiLimit('adjust_today'), async (req, res
       'SELECT date, muscle_groups, intensity FROM lifts WHERE user_id=? AND date>=? AND date<=? ORDER BY date DESC, id',
       [userId, start, planningDateLocal]
     );
-    const result = await generateRecoveryAdjustment({
+    const { value: result, denied } = await generateMetered('adjust_today', generateRecoveryAdjustment, {
       readinessScore,
       recentLoad: { runs: initial.runs, lifts: recentLifts },
       profile: { goal_type: initial.goal },
@@ -109,6 +109,7 @@ router.post('/adjust-today', auth, checkAiLimit('adjust_today'), async (req, res
       planningDateLocal,
       safetyKey: initial.safetyKey,
     });
+    if (denied) return res.status(denied.status).json(denied.body);
 
     // Recheck even on a cache hit. No transaction spans inference.
     const current = await readAdjustmentSafety(userId, start, planningDateLocal);
