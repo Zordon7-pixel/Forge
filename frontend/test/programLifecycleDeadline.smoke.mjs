@@ -3,6 +3,8 @@ import api from '../src/lib/api.js'
 import { previewAndApplyPlan } from '../src/lib/planCandidates.js'
 import { registerPlanCandidateReviewer } from '../src/lib/planCandidateReview.js'
 
+globalThis.localStorage = { getItem: key => key === 'forge_token' ? 'synthetic-owner' : null }
+
 const prior = api.post
 const calls = []
 const unregister = registerPlanCandidateReviewer(async () => 'apply')

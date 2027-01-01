@@ -4,6 +4,17 @@ const API_GET_CACHE_PATHS = ['/api/user', '/api/workouts/recent'];
 const DB_NAME = 'forge-offline-queue';
 const DB_VERSION = 1;
 const STORE_NAME = 'requests';
+let privateEpoch = 0;
+const privateWrites = new Set();
+
+async function trackPrivateWrite(write) {
+  privateWrites.add(write);
+  try {
+    await write;
+  } finally {
+    privateWrites.delete(write);
+  }
+}
 
 async function precacheAppShell() {
   const cache = await caches.open(CACHE);
@@ -46,6 +57,15 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('message', (event) => {
+  if (event.data?.type === 'FORGE_PURGE_PRIVATE_DATA') {
+    // Fence all clients before the page clears CacheStorage and IndexedDB.
+    // Drain writes already inside open/put, without waiting on the network.
+    privateEpoch++;
+    event.waitUntil(Promise.allSettled([...privateWrites]).then(() => {
+      event.ports?.[0]?.postMessage({ type: 'FORGE_PRIVATE_WRITES_DRAINED' });
+    }));
+    return;
+  }
   if (event.data?.type === 'FORGE_GET_VERSION') {
     event.ports?.[0]?.postMessage({ type: 'FORGE_SW_VERSION', revision: CACHE });
     return;
@@ -126,55 +146,45 @@ function txPromise(tx) {
   });
 }
 
-async function getQueueCount() {
-  const db = await openDb();
-  const tx = db.transaction(STORE_NAME, 'readonly');
-  const store = tx.objectStore(STORE_NAME);
-  const count = await new Promise((resolve, reject) => {
-    const req = store.count();
-    req.onsuccess = () => resolve(req.result || 0);
-    req.onerror = () => reject(req.error || new Error('Failed to count queued requests'));
-  });
-  await txPromise(tx);
-  db.close();
-  return count;
-}
-
 async function notifyClients(type, extra = {}) {
-  const count = await getQueueCount().catch(() => 0);
+  // Each client reads its own account's queue count.
   const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
   for (const client of clients) {
-    client.postMessage({ type, queueCount: count, ...extra });
+    client.postMessage({ type, ...extra });
   }
 }
 
-async function queueMutationRequest(request) {
-  const requestClone = request.clone();
-  let rawBody = null;
-  try {
-    rawBody = await requestClone.text();
-  } catch {
-    rawBody = null;
-  }
+async function queueMutationRequest(request, epoch) {
+  const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+  const payload = token?.split('.')[1];
+  if (!payload) throw new Error('Sign in before saving offline.');
+  const claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+  const ownerId = String(claims?.id ?? '').trim();
+  if (!ownerId || !(Number(claims.exp) > Date.now() / 1000)) throw new Error('Invalid offline session.');
+  const rawBody = await request.text();
 
   const headers = {};
   request.headers.forEach((value, key) => {
-    headers[key] = value;
+    if (key !== 'authorization') headers[key] = value;
   });
 
   const db = await openDb();
-  const tx = db.transaction(STORE_NAME, 'readwrite');
-  const store = tx.objectStore(STORE_NAME);
-  store.add({
-    url: request.url,
-    method: request.method,
-    rawBody,
-    headers,
-    createdAt: Date.now(),
-    source: 'service-worker',
-  });
-  await txPromise(tx);
-  db.close();
+  try {
+    if (epoch !== privateEpoch) throw new Error('Account changed before saving offline.');
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).add({
+      ownerId,
+      url: request.url,
+      method: request.method,
+      rawBody,
+      headers,
+      createdAt: Date.now(),
+      source: 'service-worker',
+    });
+    await txPromise(tx);
+  } finally {
+    db.close();
+  }
   await notifyClients('OFFLINE_QUEUE_UPDATED');
 }
 
@@ -246,10 +256,12 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (isApiMutation(event.request, url)) {
+    const epoch = privateEpoch;
     event.respondWith(
-      fetch(event.request)
-        .catch(async () => {
-          await queueMutationRequest(event.request);
+      fetch(event.request.clone())
+        .catch(async (error) => {
+          if (epoch !== privateEpoch) throw error;
+          await trackPrivateWrite(queueMutationRequest(event.request, epoch));
           return new Response(JSON.stringify({ queued: true, offline: true }), {
             status: 202,
             headers: { 'Content-Type': 'application/json' },
@@ -260,13 +272,15 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (isCacheableApiGet(event.request, url)) {
+    const epoch = privateEpoch;
     event.respondWith(
       fetch(event.request)
         .then(async (response) => {
-          if (response.ok && variesByAuthorization(response)) {
+          if (epoch === privateEpoch && response.ok && variesByAuthorization(response)) {
             try {
-              const cache = await caches.open(API_CACHE);
-              await cache.put(event.request, response.clone());
+              await trackPrivateWrite(caches.open(API_CACHE).then(cache => {
+                if (epoch === privateEpoch) return cache.put(event.request, response.clone());
+              }));
             } catch (error) {
               console.error('[service-worker/cache] API response write failed:', error?.message || error);
             }
@@ -274,8 +288,7 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(async () => {
-          const cache = await caches.open(API_CACHE);
-          const cached = await cache.match(event.request);
+          const cached = epoch === privateEpoch && await caches.match(event.request, { cacheName: API_CACHE });
           if (cached) return cached;
           return new Response(JSON.stringify({ error: 'Offline and no cached data available' }), {
             status: 503,

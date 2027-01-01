@@ -42,6 +42,16 @@ export function getToken() {
   return localStorage.getItem(TOKEN_KEY)
 }
 
+export function getTokenClaims(token) {
+  try {
+    const payload = token?.split('.')[1]
+    if (!payload) return null
+    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))
+  } catch {
+    return null
+  }
+}
+
 export function setToken(token) {
   const previousToken = localStorage.getItem(TOKEN_KEY)
   localStorage.setItem(TOKEN_KEY, token)

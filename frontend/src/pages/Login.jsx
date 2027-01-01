@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import api from '../lib/api'
 import { consumePostAuthRedirect, setToken } from '../lib/tokenStore'
 
 export default function Login() {
   const { t } = useTranslation()
+  const { state } = useLocation()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -64,6 +65,7 @@ export default function Login() {
         {!forgotMode ? (
           <>
             <h1 className="mb-1 text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>{t('auth.login')}</h1>
+            {state?.accountDeleted && <p role="status" className="mb-3 text-sm">Your account was deleted.</p>}
             <p className="mb-6 text-sm" style={{ color: 'var(--text-muted)' }}>{t('auth.login')} to continue your training.</p>
 
             <form onSubmit={onSubmit} className="space-y-4">

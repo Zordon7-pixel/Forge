@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { clearToken, getToken, isAuthSessionCurrent } from './tokenStore.js'
+import { clearToken, getAuthSession, isAuthSessionCurrent } from './tokenStore.js'
 
 export const API_MUTATION_STATE_EVENT = 'forge:api-mutation-state'
 
@@ -44,9 +44,10 @@ export function hasPendingApiMutation() {
 
 api.interceptors.request.use(cfg => {
   if (cfg.forgeAuthSession && !isAuthSessionCurrent(cfg.forgeAuthSession)) {
-    throw new axios.CanceledError('Account changed before health request dispatch.')
+    throw new axios.CanceledError('Account changed before request dispatch.')
   }
-  const token = getToken()
+  cfg.forgeAuthSession ??= getAuthSession()
+  const { token } = cfg.forgeAuthSession
   if (token) cfg.headers.Authorization = `Bearer ${token}`
   const now = new Date()
   const localDate = [
@@ -75,7 +76,7 @@ api.interceptors.response.use(
     const rejectedConfirmation = error.config?.url === '/auth/account'
       && error.response?.data?.code === 'PASSWORD_CONFIRMATION_FAILED'
     if (error?.response?.status === 401 && !rejectedConfirmation && !isAuthFlow(error.config?.url)
-      && (!error.config?.forgeAuthSession || isAuthSessionCurrent(error.config.forgeAuthSession))) {
+      && isAuthSessionCurrent(error.config?.forgeAuthSession)) {
       clearToken()
       if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
         window.location.assign('/login')

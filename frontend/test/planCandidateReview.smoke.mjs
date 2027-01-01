@@ -18,6 +18,8 @@ import { executeRacePlanGoalRebuild } from '../src/lib/planRebuild.js'
 import { previewAndApplyPlan } from '../src/lib/planCandidates.js'
 import api from '../src/lib/api.js'
 
+globalThis.localStorage = { getItem: key => key === 'forge_token' ? 'synthetic-owner' : null }
+
 const require = createRequire(import.meta.url)
 const { createPlanCandidateLifecycleHarness } = require('../../backend/test/helpers/planCandidateLifecycleHarness.js')
 

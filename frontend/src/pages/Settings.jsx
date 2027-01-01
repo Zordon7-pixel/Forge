@@ -224,7 +224,7 @@ export default function Settings() {
   }, [deviceNotice])
 
   useEffect(() => {
-    if (!privacyNotice) return
+    if (!privacyNotice || privacyNotice.retryCleanup) return
     const id = setTimeout(() => setPrivacyNotice(null), 6000)
     return () => clearTimeout(id)
   }, [privacyNotice])
@@ -422,20 +422,40 @@ export default function Settings() {
     }
     setDeleting(true)
     setPrivacyNotice(null)
+    let cleanDevice
     try {
       const response = await api.delete('/auth/account', {
         forgeAuthSession: deleteSession, data: { confirm: deleteConfirm, password: deletePassword },
       })
       if (response.data?.ok !== true) throw new Error('Account deletion was not confirmed')
-      setDeletePassword('')
-      setDeleteConfirm('')
-      setDeleteSession(null)
-      if (await clearDeletedAccountData(deleteSession)) navigate('/login', { replace: true })
+      cleanDevice = () => clearDeletedAccountData(deleteSession)
     } catch (err) {
       setPrivacyNotice({ ok: false, text: err?.response?.data?.error || 'Could not delete account.' })
-    } finally {
       setDeleting(false)
+      return
     }
+
+    setDeletePassword('')
+    setDeleteConfirm('')
+    setDeleteSession(null)
+    setPrivacyNotice({ ok: true, text: 'Account deleted. Cleaning up this device…' })
+    const finishCleanup = async (clean) => {
+      setDeleting(true)
+      const result = await clean()
+      setDeleting(false)
+      if (result?.incomplete) {
+        setPrivacyNotice({
+          ok: false,
+          text: 'Account deleted. Some data may remain on this device. Retry local cleanup or clear site data in your browser settings.',
+          retryCleanup: () => finishCleanup(result.retryCleanup),
+        })
+      } else if (result) {
+        navigate('/login', { replace: true, state: { accountDeleted: true } })
+      } else {
+        setPrivacyNotice({ ok: true, text: 'Account deleted. Sign-in changed, so device cleanup stopped.' })
+      }
+    }
+    await finishCleanup(cleanDevice)
   }
 
   const card = { background: 'var(--bg-card)', borderRadius: 16, padding: '20px', border: '1px solid var(--border-subtle)' }
@@ -726,7 +746,7 @@ export default function Settings() {
               <li>Deleting your account does not cancel a paid subscription. Cancel through Stripe or the Apple App Store under its billing rules. The payment processor retains billing records and receipts.</li>
               <li>Automated database backups retain encrypted snapshots until they expire or rotate out.</li>
             </ul>
-            <button type="button" disabled={deleting} onClick={() => {
+            <button type="button" disabled={deleting || Boolean(privacyNotice?.retryCleanup)} onClick={() => {
               setDeletePassword('')
               setDeleteConfirm('')
               setDeleteSession(deleteSession ? null : getAuthSession())
@@ -751,6 +771,9 @@ export default function Settings() {
       {privacyNotice && (
         <div style={{ marginBottom: 16, borderRadius: 10, padding: '9px 10px', fontSize: 12, border: `1px solid ${privacyNotice.ok ? 'rgba(34,197,94,0.35)' : 'var(--danger-dim)'}`, color: privacyNotice.ok ? 'var(--success)' : 'var(--danger)', background: privacyNotice.ok ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.1)' }}>
           {privacyNotice.text}
+          {privacyNotice.retryCleanup && (
+            <button type="button" disabled={deleting} onClick={privacyNotice.retryCleanup}>Retry local cleanup</button>
+          )}
         </div>
       )}
 

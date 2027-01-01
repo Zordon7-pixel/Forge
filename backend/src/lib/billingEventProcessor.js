@@ -129,13 +129,16 @@ async function processBillingEvent(event) {
     // Only matched facts may participate in later reconciliation. Keep the
     // event ID for deduplication even when the account cannot be established.
     const status = user ? fact.status : null;
+    const customer = user ? fact.customer || user.stripe_customer_id : null;
+    const subscription = user ? fact.subscription : null;
+    // A lifecycle object's ID is itself the subscription ID.
+    const objectId = fact.lifecycle ? subscription : event.data.object.id || null;
     // Roll back the claim too if the access write fails, so Stripe can retry.
     const claim = await tx.run(`INSERT INTO billing_webhook_events
       (event_id, event_type, effective_at, stripe_customer_id, stripe_subscription_id,
        object_id, status, ends_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (event_id) DO NOTHING`,
-    [event.id, event.type, fact.effective, fact.customer || user?.stripe_customer_id || null,
-      fact.subscription, event.data.object.id || null, status, fact.ends, fact.outcome]);
+    [event.id, event.type, fact.effective, customer, subscription, objectId, status, fact.ends, fact.outcome]);
     if (claim.changes && user) await reconcile(tx, user, event, fact);
   });
 }

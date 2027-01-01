@@ -1,5 +1,5 @@
-import { getToken } from './tokenStore'
-import { isReplayUnsafeQueuedRequest } from './offlineReplayPolicy.js'
+import { getAuthSession, isAuthSessionCurrent } from './tokenStore.js'
+import { isReplayUnsafeQueuedRequest, queueOwnerId } from './offlineReplayPolicy.js'
 
 export { isReplayUnsafeQueuedRequest } from './offlineReplayPolicy.js'
 
@@ -36,6 +36,19 @@ function txPromise(tx) {
   })
 }
 
+function requestResult(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error || new Error('Offline queue request failed'))
+  })
+}
+
+async function readQueue(db) {
+  const tx = db.transaction(STORE_NAME, 'readonly')
+  const [items] = await Promise.all([requestResult(tx.objectStore(STORE_NAME).getAll()), txPromise(tx)])
+  return items
+}
+
 async function notifyQueueUpdated() {
   if (!hasWindow()) return
   const count = await getQueueCount()
@@ -47,42 +60,53 @@ export async function queueRequest(url, method, body) {
   if (isReplayUnsafeQueuedRequest({ url, method })) {
     throw new Error('This action needs a live connection and cannot be queued.')
   }
+  const session = getAuthSession()
+  const ownerId = queueOwnerId(session)
+  if (!ownerId) throw new Error('Sign in before saving offline.')
   const db = await openDb()
-  const tx = db.transaction(STORE_NAME, 'readwrite')
-  const store = tx.objectStore(STORE_NAME)
-  store.add({
-    url,
-    method: String(method || 'POST').toUpperCase(),
-    body: body ?? null,
-    createdAt: Date.now(),
-  })
-  await txPromise(tx)
-  db.close()
+  try {
+    if (!isAuthSessionCurrent(session)) throw new Error('Account changed before saving offline.')
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    tx.objectStore(STORE_NAME).add({
+      ownerId,
+      url,
+      method: String(method || 'POST').toUpperCase(),
+      body: body ?? null,
+      createdAt: Date.now(),
+    })
+    await txPromise(tx)
+  } finally {
+    db.close()
+  }
   await notifyQueueUpdated()
 }
 
-function buildHeaders() {
-  const headers = { 'Content-Type': 'application/json' }
-  if (hasWindow()) {
-    const token = getToken()
-    if (token) headers.Authorization = `Bearer ${token}`
+export async function purgeDeletedAccountQueue(session) {
+  if (typeof indexedDB === 'undefined') return
+  const ownerId = queueOwnerId(session, { deleting: true })
+  const db = await openDb()
+  try {
+    // One transaction keeps the scan and removal atomic. Leave other owners intact.
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const store = tx.objectStore(STORE_NAME)
+    const removed = requestResult(store.getAll()).then(items => Promise.all(items
+      .filter(item => !item.ownerId || item.ownerId === ownerId)
+      .map(item => requestResult(store.delete(item.id)))))
+    await Promise.all([txPromise(tx), removed])
+  } finally {
+    db.close()
   }
-  return headers
 }
 
 export async function flushQueue() {
   if (typeof indexedDB === 'undefined') return 0
   if (hasWindow() && !navigator.onLine) return 0
 
+  const session = getAuthSession()
+  const ownerId = queueOwnerId(session)
+  if (!ownerId) return 0
   const db = await openDb()
-  const readTx = db.transaction(STORE_NAME, 'readonly')
-  const readStore = readTx.objectStore(STORE_NAME)
-  const list = await new Promise((resolve, reject) => {
-    const req = readStore.getAll()
-    req.onsuccess = () => resolve(req.result || [])
-    req.onerror = () => reject(req.error || new Error('Failed to read offline queue'))
-  })
-  await txPromise(readTx)
+  const list = await readQueue(db)
 
   list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
   const discardedIds = list.filter(isReplayUnsafeQueuedRequest).map((item) => item.id)
@@ -90,11 +114,16 @@ export async function flushQueue() {
   const succeededIds = []
 
   for (const item of replayable) {
+    if (!item.ownerId) discardedIds.push(item.id)
+    if (item.ownerId !== ownerId) continue
     try {
-      const itemHeaders = item.headers && typeof item.headers === 'object' ? item.headers : {}
+      if (!isAuthSessionCurrent(session)) break
+      const headers = new Headers(item.headers)
+      headers.set('Content-Type', 'application/json')
+      headers.set('Authorization', `Bearer ${session.token}`)
       const response = await fetch(item.url, {
         method: item.method || 'POST',
-        headers: { ...itemHeaders, ...buildHeaders() },
+        headers,
         body: item.rawBody != null
           ? item.rawBody
           : item.body != null
@@ -128,15 +157,15 @@ export async function flushQueue() {
 
 export async function getQueueCount() {
   if (typeof indexedDB === 'undefined') return 0
+  const session = getAuthSession()
+  const ownerId = queueOwnerId(session)
+  if (!ownerId) return 0
   const db = await openDb()
-  const tx = db.transaction(STORE_NAME, 'readonly')
-  const store = tx.objectStore(STORE_NAME)
-  const count = await new Promise((resolve, reject) => {
-    const req = store.count()
-    req.onsuccess = () => resolve(req.result || 0)
-    req.onerror = () => reject(req.error || new Error('Failed to count offline queue'))
-  })
-  await txPromise(tx)
-  db.close()
-  return count
+  try {
+    const items = await readQueue(db)
+    if (!isAuthSessionCurrent(session)) return 0
+    return items.filter(item => item.ownerId === ownerId).length
+  } finally {
+    db.close()
+  }
 }
