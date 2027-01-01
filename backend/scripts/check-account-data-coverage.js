@@ -29,7 +29,8 @@ function collectUserOwnedTables() {
     let match;
     while ((match = createTablePattern.exec(content))) {
       const [, table, body] = match;
-      if (!userOwnedColumnPattern.test(body)) continue;
+      // Billing events belong to users indirectly through processor identifiers.
+      if (table !== 'billing_webhook_events' && !userOwnedColumnPattern.test(body)) continue;
       if (!tables.has(table)) tables.set(table, []);
       tables.get(table).push(path.relative(root, file));
     }

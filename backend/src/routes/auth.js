@@ -16,6 +16,7 @@ const { isMailConfigured, sendPasswordResetEmail } = require('../services/mail')
 const {
   ACCOUNT_DELETE_QUERIES,
   ACCOUNT_EXPORT_TABLES,
+  ACCOUNT_SECRET_TABLES,
   ACCOUNT_SOCIAL_DELETE_QUERIES,
   bindUserId,
   buildExportSql,
@@ -642,7 +643,7 @@ router.get('/me/export', auth, async (req, res) => {
         categories_included: ACCOUNT_EXPORT_TABLES.map(({ key }) => key),
         secrets_excluded: [
           'password_hash',
-          'password_reset_tokens',
+          ...ACCOUNT_SECRET_TABLES,
           'garmin_credentials',
           'strava access/refresh tokens',
           'whoop encrypted tokens',
@@ -694,17 +695,27 @@ router.delete('/account', auth, async (req, res) => {
         await tx.run(sql, bindUserId(params, userId));
       }
 
+      // Provider routers create these tables lazily. A missing relation error
+      // would abort the entire PostgreSQL transaction even if caught here.
+      const optionalTables = ACCOUNT_EXPORT_TABLES.filter(entry => entry.optionalTable).map(entry => entry.table);
+      const missing = await tx.all(
+        'SELECT name FROM unnest(?::text[]) AS provider(name) WHERE to_regclass(name) IS NULL',
+        [optionalTables]
+      );
+      const absentTables = new Set(missing.map(row => row.name));
       for (const [sql, params] of ACCOUNT_DELETE_QUERIES) {
+        const table = sql.match(/^DELETE FROM\s+([a-zA-Z0-9_]+)/)?.[1] || 'unknown_table';
+        if (absentTables.has(table)) continue;
         try {
           await tx.run(sql, bindUserId(params, userId));
         } catch (deleteErr) {
-          const table = sql.match(/^DELETE FROM\s+([a-zA-Z0-9_]+)/)?.[1] || 'unknown_table';
           console.error(`[auth/delete-account] failed deleting ${table}:`, deleteErr.message);
           throw deleteErr;
         }
       }
 
-      await tx.run('DELETE FROM users WHERE id = ?', [userId]);
+      const deleted = await tx.run('DELETE FROM users WHERE id = ?', [userId]);
+      if (deleted.changes !== 1) throw new Error('Account deletion did not remove exactly one user');
     }, { userIds: [userId], userLock: 'update', requireUserIds: [userId] });
     res.json({ ok: true });
   } catch (err) {
@@ -712,7 +723,7 @@ router.delete('/account', auth, async (req, res) => {
       return res.status(404).json({ error: 'Account not found' });
     }
     if (err.code === 'PASSWORD_CONFIRMATION_FAILED') {
-      return res.status(401).json({ error: 'Password confirmation failed.' });
+      return res.status(401).json({ code: err.code, error: 'Password confirmation failed.' });
     }
     console.error('[auth/delete-account] failed:', err.message);
     return res.status(500).json({ error: 'Failed to delete account' });

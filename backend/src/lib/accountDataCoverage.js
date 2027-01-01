@@ -76,6 +76,7 @@ const ACCOUNT_EXPORT_TABLES = [
 
 const ACCOUNT_SECRET_TABLES = [
   'password_reset_tokens',
+  'billing_webhook_events', // Internal processor identifiers and webhook deduplication records.
 ];
 
 const ACCOUNT_SOCIAL_DELETE_QUERIES = [
@@ -94,6 +95,16 @@ const ACCOUNT_DELETE_QUERIES = [
   ['DELETE FROM ors_planning_cache WHERE user_id = ?', [0]],
   ['DELETE FROM ors_planning_users WHERE user_id = ?', [0]],
   ['DELETE FROM password_reset_tokens WHERE user_id = ?', [0]],
+  // Match either identifier while the locked account still exists. Preserve ambiguous
+  // events if a different account also owns one of their identifiers.
+  [`DELETE FROM billing_webhook_events
+    WHERE (stripe_customer_id = (SELECT NULLIF(stripe_customer_id, '') FROM users WHERE id = ?)
+        OR stripe_subscription_id = (SELECT NULLIF(stripe_subscription_id, '') FROM users WHERE id = ?))
+      AND NOT EXISTS (
+        SELECT 1 FROM users u WHERE u.id <> ?
+          AND (NULLIF(u.stripe_customer_id, '') = billing_webhook_events.stripe_customer_id
+            OR NULLIF(u.stripe_subscription_id, '') = billing_webhook_events.stripe_subscription_id)
+      )`, [0, 0, 0]],
   ['DELETE FROM push_subscriptions WHERE user_id = ?', [0]],
   ['DELETE FROM user_notifications WHERE user_id = ?', [0]],
   ['DELETE FROM ai_usage WHERE user_id = ?', [0]],

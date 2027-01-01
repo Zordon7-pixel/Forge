@@ -1,4 +1,4 @@
-import { getToken, clearToken } from './tokenStore.js'
+import { getToken, clearToken, isAuthSessionCurrent } from './tokenStore.js'
 
 export function getUser() {
   try {
@@ -34,4 +34,28 @@ export function isLoggedIn() {
 
 export function logout() {
   clearToken()
+}
+
+export async function clearDeletedAccountData(session) {
+  if (!isAuthSessionCurrent(session)) return false
+  let incomplete = false
+  try {
+    if ('caches' in globalThis) {
+      const names = await caches.keys()
+      if (!isAuthSessionCurrent(session)) return false
+      // Include old service-worker versions as well as the current API and shell caches.
+      const results = await Promise.allSettled(names.map(async name => caches.delete(name)))
+      incomplete = results.some(result => result.status === 'rejected')
+    }
+  } catch {
+    incomplete = true
+  }
+
+  // A different account may have signed in while the request or cache purge was pending.
+  if (!isAuthSessionCurrent(session)) return false
+  try { sessionStorage.clear() } catch { incomplete = true }
+  try { localStorage.clear() } catch { incomplete = true }
+  try { logout() } catch { incomplete = true }
+  if (incomplete) window.alert('Account deleted. Some data may remain on this device. Clear site data in your browser settings.')
+  return true
 }

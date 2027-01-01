@@ -72,7 +72,9 @@ api.interceptors.response.use(
   },
   error => {
     settleMutation(error?.config)
-    if (error?.response?.status === 401 && !isAuthFlow(error.config?.url)
+    const rejectedConfirmation = error.config?.url === '/auth/account'
+      && error.response?.data?.code === 'PASSWORD_CONFIRMATION_FAILED'
+    if (error?.response?.status === 401 && !rejectedConfirmation && !isAuthFlow(error.config?.url)
       && (!error.config?.forgeAuthSession || isAuthSessionCurrent(error.config.forgeAuthSession))) {
       clearToken()
       if (typeof window !== 'undefined' && window.location.pathname !== '/login') {

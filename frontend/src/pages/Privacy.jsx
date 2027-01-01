@@ -9,7 +9,7 @@ export default function Privacy() {
           Madera Technologies LLC | Forged Hybrid
         </p>
         <p className="mt-4 text-sm" style={{ color: 'var(--text-muted)' }}>
-          Last updated: July 17, 2026
+          Last updated: January 1, 2027
         </p>
 
         <section className="mt-8">
@@ -61,11 +61,22 @@ export default function Privacy() {
         <section className="mt-6">
           <h2 className="text-lg font-bold">Data deletion</h2>
           <p className="mt-2 text-sm leading-7" style={{ color: 'var(--text-muted)' }}>
-            You can request account and data deletion at any time by emailing{' '}
+            You can delete your account in Settings under Delete Account or request deletion by emailing{' '}
             <a href="mailto:privacy@forgeathlete.app" className="hover:underline" style={{ color: 'var(--accent)' }}>
               privacy@forgeathlete.app
             </a>
             . We will verify the request and process it within a reasonable timeframe.
+          </p>
+          <p className="mt-2 text-sm leading-7" style={{ color: 'var(--text-muted)' }}>
+            Connected services such as Strava, Garmin, Oura, Whoop and Apple Health retain their own copies of your data.
+            Disconnect each service and manage or delete those copies separately in its settings.
+          </p>
+          <p className="mt-2 text-sm leading-7" style={{ color: 'var(--text-muted)' }}>
+            Deleting your account does not cancel a paid subscription. Cancel through Stripe or the Apple App Store
+            under the provider’s billing rules. The payment processor retains billing records and receipts.
+          </p>
+          <p className="mt-2 text-sm leading-7" style={{ color: 'var(--text-muted)' }}>
+            Automated database backups retain encrypted snapshots of your data until the backups expire or rotate out.
           </p>
         </section>
 

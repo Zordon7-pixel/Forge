@@ -7,6 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const bcrypt = require('bcryptjs');
 const {
   ACCOUNT_EXPORT_TABLES,
+  ACCOUNT_SECRET_TABLES,
   ACCOUNT_DELETE_QUERIES,
   ACCOUNT_SOCIAL_DELETE_QUERIES,
 } = require('../src/lib/accountDataCoverage');
@@ -30,10 +31,26 @@ async function runAccountReceiptCoverageSmoke() {
   const receiptDeletes = [];
   const sqlErrors = [];
   try {
-    sqlite.exec('PRAGMA foreign_keys = ON; CREATE TABLE users (id TEXT PRIMARY KEY, password_hash TEXT);');
+    sqlite.exec(`PRAGMA foreign_keys = ON;
+      CREATE TABLE users (id TEXT PRIMARY KEY, password_hash TEXT, stripe_customer_id TEXT, stripe_subscription_id TEXT);`);
+    await require('../src/db/migrate').ensureBillingWebhookEvents(sql => sqlite.exec(sql));
+    const insertEvent = sqlite.prepare(`INSERT INTO billing_webhook_events
+      (event_id,event_type,effective_at,stripe_customer_id,stripe_subscription_id,outcome)
+      VALUES (?, 'invoice.paid', 1750000000, ?, ?, 'applied')`);
     for (const user of [OWNER, OTHER]) {
-      sqlite.prepare('INSERT INTO users VALUES (?, ?)').run(user, bcrypt.hashSync(PASSWORD, 4));
+      const customer = 'cus_' + user, subscription = 'sub_' + user;
+      sqlite.prepare('INSERT INTO users VALUES (?, ?, ?, ?)').run(user, bcrypt.hashSync(PASSWORD, 4), customer, subscription);
+      insertEvent.run(user + '-both', customer, subscription);
+      insertEvent.run(user + '-customer', customer, null);
+      insertEvent.run(user + '-subscription', null, subscription);
     }
+    insertEvent.run('unassigned', null, null);
+    insertEvent.run('conflict', 'cus_' + OWNER, 'sub_' + OTHER);
+    const billingRows = () => sqlite.prepare('SELECT * FROM billing_webhook_events ORDER BY event_id').all();
+    const billingBefore = billingRows();
+    const billingRemaining = billingBefore.filter(row => !row.event_id.startsWith(OWNER));
+    assert.ok(ACCOUNT_SECRET_TABLES.includes('billing_webhook_events'));
+    assert.ok(!ACCOUNT_EXPORT_TABLES.some(entry => entry.table === 'billing_webhook_events'));
     // Use the checked-in schema without loading the application's database or environment.
     const schema = fs.readFileSync(path.join(__dirname, '../src/db/schema.pg.sql'), 'utf8');
     for (const table of TABLES) {
@@ -83,17 +100,20 @@ async function runAccountReceiptCoverageSmoke() {
           const result = await fn({
             get: async (sql, params) => sqlite.prepare(sql).get(...params),
             all: async (sql, params) => {
+              if (sql.includes('to_regclass')) return [];
               assert.match(sql, /FROM challenges c/);
               assert.deepEqual(params, [OWNER]);
               return []; // No social fixtures; receipt SQL below always executes in SQLite.
             },
             run: async (sql, params) => {
+              if (sql.startsWith('DELETE FROM billing_webhook_events')) return sqlite.prepare(sql).run(...params);
               if (receiptSql(sql)) {
                 assert.deepEqual(params, [OWNER]);
                 receiptDeletes.push(sql);
                 return sqlite.prepare(sql).run(...params);
               }
               if (sql === 'DELETE FROM users WHERE id = ?') {
+                assert.deepEqual(billingRows(), billingRemaining);
                 for (const table of TABLES) {
                   assert.deepEqual(rows(table, OWNER), [], `${table} explicitly deleted before user cascade`);
                   assert.deepEqual(rows(table, OTHER), before[table].filter(row => row.user_id === OTHER));
@@ -157,6 +177,7 @@ async function runAccountReceiptCoverageSmoke() {
     assert.equal(receiptDeletes.length, 2, 'Both receipt deletes must execute before rollback');
     for (const table of TABLES) assert.deepEqual(rows(table), before[table], `${table} restored byte-for-byte`);
     assert.deepEqual(sqlite.prepare('SELECT * FROM users ORDER BY id').all(), userBefore);
+    assert.deepEqual(billingRows(), billingBefore);
 
     failBeforeUserDelete = false;
     const success = await invoke('/account', 'delete', OWNER);
@@ -167,6 +188,7 @@ async function runAccountReceiptCoverageSmoke() {
     assert.equal(receiptDeletes.length, 4);
     for (const table of TABLES) assert.deepEqual(rows(table), before[table].filter(row => row.user_id === OTHER));
     assert.deepEqual(sqlite.prepare('SELECT id FROM users').all().map(row => row.id), [OTHER]);
+    assert.deepEqual(billingRows(), billingRemaining);
   } finally {
     console.error = originalConsoleError;
     for (const [id, module] of cached) {

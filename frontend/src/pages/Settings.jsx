@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next'
 import { useUnits } from '../context/UnitsContext'
 import { useTheme } from '../context/ThemeContext'
 import api from '../lib/api'
+import { clearDeletedAccountData } from '../lib/auth'
+import { getAuthSession } from '../lib/tokenStore'
 import { createAccountExport } from '../lib/accountExport'
 import { parseGarminCSV, parseStravaCSV } from '../lib/healthImport'
 import { formatFreshness, GARMIN_BETA_PRESENTATION } from '../lib/deviceSourcePresentation'
@@ -81,7 +83,7 @@ export default function Settings() {
   const [deleting, setDeleting] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState('')
   const [deletePassword, setDeletePassword] = useState('')
-  const [showDeleteAccount, setShowDeleteAccount] = useState(false)
+  const [deleteSession, setDeleteSession] = useState(null)
   const [debugTapCount, setDebugTapCount] = useState(0)
   const [showDebugPanel, setShowDebugPanel] = useState(false)
   const [watchDelivery, setWatchDelivery] = useState({ checked: false, canAutoSend: false, reason: '', providers: [] })
@@ -419,12 +421,19 @@ export default function Settings() {
       return
     }
     setDeleting(true)
+    setPrivacyNotice(null)
     try {
-      await api.delete('/auth/account', { data: { confirm: deleteConfirm, password: deletePassword } })
-      localStorage.clear()
-      navigate('/login')
+      const response = await api.delete('/auth/account', {
+        forgeAuthSession: deleteSession, data: { confirm: deleteConfirm, password: deletePassword },
+      })
+      if (response.data?.ok !== true) throw new Error('Account deletion was not confirmed')
+      setDeletePassword('')
+      setDeleteConfirm('')
+      setDeleteSession(null)
+      if (await clearDeletedAccountData(deleteSession)) navigate('/login', { replace: true })
     } catch (err) {
       setPrivacyNotice({ ok: false, text: err?.response?.data?.error || 'Could not delete account.' })
+    } finally {
       setDeleting(false)
     }
   }
@@ -711,12 +720,21 @@ export default function Settings() {
 
           <div style={card}>
             <span style={label}>Delete Account</span>
-            <p style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6, marginTop: 0 }}>Permanently delete your account and training history.</p>
-            <button type="button" onClick={() => setShowDeleteAccount((value) => !value)} style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, border: '1px solid rgba(239,68,68,0.4)', borderRadius: 12, padding: '11px 12px', background: 'rgba(239,68,68,0.08)', color: 'var(--danger)', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+            <p style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6, marginTop: 0 }}>This permanently deletes your Forged Hybrid account and training history.</p>
+            <ul style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6, paddingLeft: 18, listStyle: 'disc', marginBottom: 12 }}>
+              <li>Strava, Garmin, Oura, Whoop and Apple Health retain their own copies. Disconnect each service and manage its data separately.</li>
+              <li>Deleting your account does not cancel a paid subscription. Cancel through Stripe or the Apple App Store under its billing rules. The payment processor retains billing records and receipts.</li>
+              <li>Automated database backups retain encrypted snapshots until they expire or rotate out.</li>
+            </ul>
+            <button type="button" disabled={deleting} onClick={() => {
+              setDeletePassword('')
+              setDeleteConfirm('')
+              setDeleteSession(deleteSession ? null : getAuthSession())
+            }} style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, border: '1px solid rgba(239,68,68,0.4)', borderRadius: 12, padding: '11px 12px', background: 'rgba(239,68,68,0.08)', color: 'var(--danger)', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
               <Trash2 size={14} />
               Delete Account
             </button>
-            {showDeleteAccount && (
+            {deleteSession && (
               <div style={{ border: '1px solid var(--danger-dim)', borderRadius: 12, padding: 12, background: 'rgba(239,68,68,0.08)', marginTop: 10 }}>
                 <p style={{ margin: 0, fontSize: 12, color: 'var(--danger)' }}>Type DELETE and confirm your password to continue.</p>
                 <input value={deleteConfirm} onChange={(e) => setDeleteConfirm(e.target.value)} placeholder="DELETE" aria-label="Delete account confirmation" style={{ width: '100%', marginTop: 10, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--danger-dim)', background: 'var(--bg-input)', color: 'var(--text-primary)' }} />

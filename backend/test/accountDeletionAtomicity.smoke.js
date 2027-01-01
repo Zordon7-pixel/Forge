@@ -16,13 +16,14 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-function createScenario({ failOnSql = null } = {}) {
+function createScenario({ failOnSql = null, missingTables = [] } = {}) {
   const initialState = {
     user: true,
     challenge: true,
     ownerMembership: true,
     groupRun: true,
     passwordResetToken: true,
+    billingEvents: true,
     pushSubscription: true,
     aiUsage: true,
     readinessScore: true,
@@ -40,6 +41,7 @@ function createScenario({ failOnSql = null } = {}) {
     if (/^DELETE FROM user_challenges target_uc/.test(sql)) state.ownerMembership = false;
     if (/^DELETE FROM group_runs /.test(sql)) state.groupRun = false;
     if (/^DELETE FROM password_reset_tokens /.test(sql)) state.passwordResetToken = false;
+    if (/^DELETE FROM billing_webhook_events\b/.test(sql)) state.billingEvents = false;
     if (/^DELETE FROM push_subscriptions /.test(sql)) state.pushSubscription = false;
     if (/^DELETE FROM ai_usage /.test(sql)) state.aiUsage = false;
     if (/^DELETE FROM readiness_scores /.test(sql)) state.readinessScore = false;
@@ -67,6 +69,10 @@ function createScenario({ failOnSql = null } = {}) {
       const workingState = clone(durableState);
       const tx = {
         all: async (sql, params) => {
+          if (sql.includes('to_regclass')) {
+            assert.deepEqual([...params[0]].sort(), ['oura_data', 'oura_tokens', 'strava_tokens', 'whoop_data', 'whoop_tokens']);
+            return missingTables.map(name => ({ name }));
+          }
           assert.match(sql, /FROM challenges c/);
           assert.deepEqual(params, [USER_ID]);
           return workingState.challenge && workingState.ownerMembership
@@ -119,7 +125,7 @@ function createScenario({ failOnSql = null } = {}) {
   };
 }
 
-async function invokeDeleteHandler(handler) {
+async function invokeDeleteHandler(handler, password = PASSWORD) {
   let statusCode = 200;
   let payload = null;
   const res = {
@@ -128,7 +134,7 @@ async function invokeDeleteHandler(handler) {
   };
 
   await handler({
-    body: { password: PASSWORD, confirm: 'DELETE' },
+    body: { password, confirm: 'DELETE' },
     user: { id: USER_ID },
   }, res);
 
@@ -175,6 +181,7 @@ async function runAccountDeletionAtomicitySmoke() {
     assert.equal(failedMetrics.stateAtFailure.challenge, false, 'challenge cleanup must run before the injected failure');
     assert.equal(failedMetrics.stateAtFailure.groupRun, false, 'social cleanup must run before the injected failure');
     assert.equal(failedMetrics.stateAtFailure.passwordResetToken, false, 'account cleanup must begin before the injected failure');
+    assert.equal(failedMetrics.stateAtFailure.billingEvents, false, 'billing events must roll back with the owner');
     assert.equal(failedMetrics.stateAtFailure.readinessScore, false, 'failure must occur mid-delete');
     assert.deepEqual(failure.durableState, failure.initialState, 'mid-delete failure must roll back every prior deletion');
     assert.match(loggedErrors.join('\n'), /\[auth\/delete-account\] failed deleting app_feedback: relation \"app_feedback\" does not exist/);
@@ -200,6 +207,17 @@ async function runAccountDeletionAtomicitySmoke() {
     for (const [sql] of [...ACCOUNT_SOCIAL_DELETE_QUERIES, ...ACCOUNT_DELETE_QUERIES]) {
       assert.ok(executedSql.has(sql), `Transactional account deletion must execute: ${sql}`);
     }
+
+    const partial = createScenario({ missingTables: ['oura_data', 'oura_tokens'] });
+    require.cache[dbModulePath].exports = partial.db;
+    delete require.cache[authRoutePath];
+    const partialRoute = require('../src/routes/auth').stack.find(layer => layer.route?.path === '/account' && layer.route.methods.delete);
+    const rejected = await invokeDeleteHandler(partialRoute.route.stack.at(-1).handle, 'wrong-password');
+    assert.equal(rejected.statusCode, 401);
+    assert.equal(rejected.payload.code, 'PASSWORD_CONFIRMATION_FAILED');
+    assert.deepEqual(partial.transactionRuns, []);
+    assert.equal((await invokeDeleteHandler(partialRoute.route.stack.at(-1).handle)).statusCode, 200);
+    assert.deepEqual(partial.transactionRuns, success.transactionRuns.filter(({ sql }) => !/^DELETE FROM oura_/.test(sql)));
   } finally {
     console.error = originalConsoleError;
     delete require.cache[authRoutePath];

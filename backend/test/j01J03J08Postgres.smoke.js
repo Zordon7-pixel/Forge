@@ -102,7 +102,9 @@ function request(owner, url, body, method = body === undefined ? 'GET' : 'POST',
       method,
       headers: {
         ...(owner && { authorization: `Bearer ${owner.token}` }),
-        ...(payload && { 'content-type': 'application/json' }), 'x-forged-local-date': today,
+        // Node does not automatically frame a DELETE body. Express needs its byte length.
+        ...(payload && { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }),
+        'x-forged-local-date': today,
       },
     }, res => {
       let raw = '';
