@@ -4,8 +4,27 @@ import { isReplayUnsafeQueuedRequest, queueOwnerId } from './offlineReplayPolicy
 export { isReplayUnsafeQueuedRequest } from './offlineReplayPolicy.js'
 
 const DB_NAME = 'forge-offline-queue'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const STORE_NAME = 'requests'
+const REVOKED = 'revoked'
+const deletionKey = ownerId => `forge_deleting_owner:${ownerId}`
+
+// Fence other tabs synchronously, before waiting for the worker or IndexedDB.
+// The durable barrier takes over once the purge transaction commits.
+export function fenceDeletedOwner(ownerId) {
+  if (ownerId && typeof indexedDB !== 'undefined') localStorage.setItem(deletionKey(ownerId), '1')
+}
+
+function canQueue(session, ownerId) {
+  return isAuthSessionCurrent(session) && !localStorage.getItem(deletionKey(ownerId))
+}
+
+// Keep only a digest across worker restarts, never a bearer or raw deleted ID.
+function revocationKey(db, ownerId, token) {
+  if (!db.objectStoreNames?.contains(REVOKED)) return null
+  const identity = ownerId ? 'owner:' + ownerId : 'token:' + token
+  return crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity))
+}
 
 function hasWindow() {
   return typeof window !== 'undefined'
@@ -17,6 +36,7 @@ function openDb() {
 
     request.onupgradeneeded = () => {
       const db = request.result
+      if (!db.objectStoreNames.contains(REVOKED)) db.createObjectStore(REVOKED)
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         const store = db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true })
         store.createIndex('createdAt', 'createdAt', { unique: false })
@@ -55,18 +75,21 @@ async function notifyQueueUpdated() {
   window.dispatchEvent(new CustomEvent('offline-queue-updated', { detail: { count } }))
 }
 
-export async function queueRequest(url, method, body) {
-  if (typeof indexedDB === 'undefined') return
+export async function queueRequest(url, method, body, session = getAuthSession()) {
   if (isReplayUnsafeQueuedRequest({ url, method })) {
     throw new Error('This action needs a live connection and cannot be queued.')
   }
-  const session = getAuthSession()
   const ownerId = queueOwnerId(session)
   if (!ownerId) throw new Error('Sign in before saving offline.')
+  if (!canQueue(session, ownerId)) throw new Error('Account changed before saving offline.')
+  if (typeof indexedDB === 'undefined') throw new Error('Offline storage unavailable.')
   const db = await openDb()
   try {
-    if (!isAuthSessionCurrent(session)) throw new Error('Account changed before saving offline.')
-    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const key = await revocationKey(db, ownerId, session.token)
+    // Serialize admission with the purge, including writes from other tabs.
+    const tx = db.transaction(key ? [STORE_NAME, REVOKED] : STORE_NAME, 'readwrite')
+    const revoked = key && await requestResult(tx.objectStore(REVOKED).get(key))
+    if (revoked || !canQueue(session, ownerId)) throw new Error('Account changed before saving offline.')
     tx.objectStore(STORE_NAME).add({
       ownerId,
       url,
@@ -87,12 +110,15 @@ export async function purgeDeletedAccountQueue(session) {
   const db = await openDb()
   try {
     // One transaction keeps the scan and removal atomic. Leave other owners intact.
-    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const key = await revocationKey(db, ownerId, session.token)
+    const tx = db.transaction(key ? [STORE_NAME, REVOKED] : STORE_NAME, 'readwrite')
+    if (key) tx.objectStore(REVOKED).put(true, key)
     const store = tx.objectStore(STORE_NAME)
     const removed = requestResult(store.getAll()).then(items => Promise.all(items
       .filter(item => !item.ownerId || item.ownerId === ownerId)
       .map(item => requestResult(store.delete(item.id)))))
     await Promise.all([txPromise(tx), removed])
+    if (key && ownerId) localStorage.removeItem(deletionKey(ownerId))
   } finally {
     db.close()
   }
@@ -117,7 +143,7 @@ export async function flushQueue() {
     if (!item.ownerId) discardedIds.push(item.id)
     if (item.ownerId !== ownerId) continue
     try {
-      if (!isAuthSessionCurrent(session)) break
+      if (!canQueue(session, ownerId)) break
       const headers = new Headers(item.headers)
       headers.set('Content-Type', 'application/json')
       headers.set('Authorization', `Bearer ${session.token}`)

@@ -19,6 +19,7 @@ import { activeRunReturnTargetFromLocation, withActiveRunReturnTarget } from '..
 import { resolveRunCompletion, RUN_PROVENANCE } from '../lib/runCompletionPolicy'
 import { buildRunCompletionSnapshot, saveRunCompletionHandoff } from '../lib/runCompletionHandoff'
 import { getAuthenticatedUserId } from '../lib/auth'
+import { getAuthSession, isAuthSessionCurrent } from '../lib/tokenStore'
 import { normalizeTravelWorkoutOverride } from '../lib/travelTraining'
 import { calendarMonthView, motivationalRunName, normalizePlanSchedule, shiftCalendarMonth } from '../lib/planRunCalendar'
 
@@ -802,6 +803,11 @@ export default function LogRun() {
       return
     }
 
+    const session = getAuthSession()
+    if (!runCompletionOwnerId || getAuthenticatedUserId() !== runCompletionOwnerId) {
+      setError('Sign in to the original account to save this run.')
+      return
+    }
     // The Manual tab records an ad-hoc activity. It must not inherit a plan
     // session just because the athlete arrived here from a scheduled workout.
     const submittedPlanSessionId = activeTab === 'log' ? null : planSessionId
@@ -849,8 +855,18 @@ export default function LogRun() {
 
     try {
       setLoading(true)
-      if (!navigator.onLine) {
-        await queueRequest('/api/runs', 'POST', runPayload)
+      let runRes
+      if (navigator.onLine) {
+        try {
+          runRes = await api.post('/runs', runPayload, { forgeAuthSession: session })
+        } catch (err) {
+          if (err?.response) throw err
+        }
+      }
+      if (!isAuthSessionCurrent(session)) return
+      if (!runRes) {
+        await queueRequest('/api/runs', 'POST', runPayload, session)
+        if (!isAuthSessionCurrent(session)) return
         // H5: order completion AFTER the queued run so it replays second.
         let progressNotice = ''
         if (submittedPlanSessionId) {
@@ -882,7 +898,6 @@ export default function LogRun() {
         return
       }
 
-      const runRes = await api.post('/runs', runPayload)
       track('run_logged')
       const runId = runRes.data?.id || runRes.data?.run?.id || clientRunId
       if (runId) api.post('/prs/auto-detect', { run_id: runId }).catch((err) => {
@@ -898,7 +913,7 @@ export default function LogRun() {
           await markSessionComplete(submittedPlanSessionId, planCurrentWeek, verifiedWorkoutStartAccess)
         } catch (completionErr) {
           console.error('[LogRun] plan completion failed:', completionErr?.message || completionErr)
-          if (isRetryableCompletionFailure(completionErr)) {
+          if (isAuthSessionCurrent(session) && isRetryableCompletionFailure(completionErr)) {
             try {
               await queueSessionComplete(submittedPlanSessionId, planCurrentWeek, verifiedWorkoutStartAccess)
               planProgressNotice = 'Plan progress is queued for sync.'
@@ -930,39 +945,6 @@ export default function LogRun() {
         navigate(completion.destination, { replace: true })
       }
     } catch (err) {
-      if (!err?.response) {
-        await queueRequest('/api/runs', 'POST', runPayload)
-        // H5: order completion AFTER the queued run so it replays second.
-        let progressNotice = ''
-        if (submittedPlanSessionId) {
-          try {
-            await queueSessionComplete(submittedPlanSessionId, planCurrentWeek, verifiedWorkoutStartAccess)
-          } catch (completionErr) {
-            console.error('[LogRun] failed to queue plan completion:', completionErr?.message || completionErr)
-            progressNotice = ' Open Plan after the run syncs to mark this session complete.'
-          }
-        }
-        const completion = resolveRunCompletion({
-          provenance: RUN_PROVENANCE.MANUAL,
-          runId: clientRunId,
-          queued: true,
-        })
-        const handoff = saveRunCompletionHandoff({
-          runId: clientRunId,
-          queued: true,
-          checkInPending: false,
-          provenance: completion.provenance,
-          planProgressNotice: progressNotice.trim() || null,
-          snapshot: buildRunCompletionSnapshot(runPayload, { id: clientRunId }),
-        }, runCompletionOwnerId)
-        if (!handoff) {
-          setError('Run saved offline, but its device recap could not be prepared. The queued run will still sync when connected.')
-          return
-        }
-        navigate(completion.destination, { replace: true })
-        setError('')
-        return
-      }
       setError(err?.response?.data?.error || 'Could not save run. Check your connection and try again.')
     } finally {
       setLoading(false)

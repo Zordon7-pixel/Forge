@@ -1162,6 +1162,7 @@ export default function ActiveRun() {
 
   const syncPlanProgressAfterSave = async (runId, queuedRun) => {
     if (!planSessionId) return
+    const session = getAuthSession()
     let notice = null
     try {
       if (queuedRun) {
@@ -1172,7 +1173,7 @@ export default function ActiveRun() {
       }
     } catch (completionErr) {
       console.error('[ActiveRun] plan completion failed:', completionErr?.message || completionErr)
-      if (!queuedRun && isRetryableCompletionFailure(completionErr)) {
+      if (!queuedRun && isAuthSessionCurrent(session) && isRetryableCompletionFailure(completionErr)) {
         try {
           await queueSessionComplete(planSessionId, planCurrentWeek)
           notice = 'Run saved. Plan progress is queued for sync.'
@@ -1218,6 +1219,11 @@ export default function ActiveRun() {
   
   const saveRun = async () => {
     setSaveError('')
+    const session = getAuthSession()
+    if (!activeRunOwnerId || getAuthenticatedUserId() !== activeRunOwnerId) {
+      setSaveError('Sign in to the original account to save this run.')
+      return
+    }
     const payload = buildRunPayload()
     if (!Number.isFinite(payload.distance_miles) || payload.distance_miles <= 0) {
       setSaveError(`Enter a distance greater than 0 ${fmt.distanceLabel} before saving.`)
@@ -1226,7 +1232,8 @@ export default function ActiveRun() {
 
     setSaving(true)
     try {
-      const res = await api.post('/runs', payload)
+      const res = await api.post('/runs', payload, { forgeAuthSession: session })
+      if (!isAuthSessionCurrent(session)) return
       const runId = res.data?.id || res.data?.run?.id
       if (runId) {
         const openedRecap = persistCompletionAndOpenRecap({
@@ -1246,7 +1253,8 @@ export default function ActiveRun() {
       console.error('Failed to save run:', err)
       if (!err?.response || Number(err?.response?.status || 0) >= 500) {
         try {
-          await queueRequest('/api/runs', 'POST', payload)
+          await queueRequest('/api/runs', 'POST', payload, session)
+          if (!isAuthSessionCurrent(session)) return
         } catch (queueError) {
           console.error('[ActiveRun] failed to queue run save:', queueError?.message || queueError)
           setSaveError('Could not save or queue this run. Your completed run is still on this screen; try again.')

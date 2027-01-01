@@ -2,8 +2,10 @@ const CACHE = 'forge-v9';
 const API_CACHE = 'forge-api-v2';
 const API_GET_CACHE_PATHS = ['/api/user', '/api/workouts/recent'];
 const DB_NAME = 'forge-offline-queue';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'requests';
+const REVOKED = 'revoked';
+const deletedIdentities = new Set();
 let privateEpoch = 0;
 const privateWrites = new Set();
 
@@ -58,7 +60,10 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'FORGE_PURGE_PRIVATE_DATA') {
-    // Fence all clients before the page clears CacheStorage and IndexedDB.
+    // New requests can start in the new epoch with the old credentials.
+    const { ownerId, token } = event.data;
+    if (ownerId) deletedIdentities.add('owner:' + ownerId);
+    else if (token) deletedIdentities.add('token:' + token);
     // Drain writes already inside open/put, without waiting on the network.
     privateEpoch++;
     event.waitUntil(Promise.allSettled([...privateWrites]).then(() => {
@@ -127,6 +132,7 @@ function openDb() {
 
     request.onupgradeneeded = () => {
       const db = request.result;
+      if (!db.objectStoreNames.contains(REVOKED)) db.createObjectStore(REVOKED);
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         const store = db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
         store.createIndex('createdAt', 'createdAt', { unique: false });
@@ -154,13 +160,49 @@ async function notifyClients(type, extra = {}) {
   }
 }
 
-async function queueMutationRequest(request, epoch) {
-  const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+function privateIdentity(request) {
+  const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   const payload = token?.split('.')[1];
-  if (!payload) throw new Error('Sign in before saving offline.');
-  const claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+  let claims;
+  try {
+    if (payload) claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+  } catch {
+    // Opaque credentials can still be fenced by exact token.
+  }
   const ownerId = String(claims?.id ?? '').trim();
-  if (!ownerId || !(Number(claims.exp) > Date.now() / 1000)) throw new Error('Invalid offline session.');
+  return { ownerId, expires: claims?.exp, identity: ownerId ? 'owner:' + ownerId : 'token:' + token };
+}
+
+// Same digest and store as offlineQueue.js, including after a worker restart.
+function revocationKey(db, identity) {
+  if (!db.objectStoreNames?.contains(REVOKED)) return null;
+  return crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+}
+
+function isRevoked(tx, key) {
+  return new Promise((resolve, reject) => {
+    const read = tx.objectStore(REVOKED).get(key);
+    read.onsuccess = () => resolve(read.result);
+    read.onerror = () => reject(read.error);
+  });
+}
+
+async function isDeleted(identity) {
+  if (deletedIdentities.has(identity)) return true;
+  if (typeof indexedDB === 'undefined') return false;
+  const db = await openDb();
+  try {
+    const key = await revocationKey(db, identity);
+    return key && await isRevoked(db.transaction(REVOKED, 'readonly'), key);
+  } finally {
+    db.close();
+  }
+}
+
+async function queueMutationRequest(request, epoch) {
+  const { ownerId, expires, identity } = privateIdentity(request);
+  if (!ownerId || !(Number(expires) > Date.now() / 1000)) throw new Error('Invalid offline session.');
+  if (deletedIdentities.has(identity)) throw new Error('Account deleted before saving offline.');
   const rawBody = await request.text();
 
   const headers = {};
@@ -170,8 +212,10 @@ async function queueMutationRequest(request, epoch) {
 
   const db = await openDb();
   try {
-    if (epoch !== privateEpoch) throw new Error('Account changed before saving offline.');
-    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const key = await revocationKey(db, identity);
+    const tx = db.transaction(key ? [STORE_NAME, REVOKED] : STORE_NAME, 'readwrite');
+    const revoked = key && await isRevoked(tx, key);
+    if (revoked || epoch !== privateEpoch) throw new Error('Account changed before saving offline.');
     tx.objectStore(STORE_NAME).add({
       ownerId,
       url: request.url,
@@ -273,14 +317,17 @@ self.addEventListener('fetch', (event) => {
 
   if (isCacheableApiGet(event.request, url)) {
     const epoch = privateEpoch;
+    const { identity } = privateIdentity(event.request);
     event.respondWith(
       fetch(event.request)
         .then(async (response) => {
-          if (epoch === privateEpoch && response.ok && variesByAuthorization(response)) {
+          if (response.ok && variesByAuthorization(response)) {
             try {
-              await trackPrivateWrite(caches.open(API_CACHE).then(cache => {
-                if (epoch === privateEpoch) return cache.put(event.request, response.clone());
-              }));
+              if (!(await isDeleted(identity)) && epoch === privateEpoch) {
+                await trackPrivateWrite(caches.open(API_CACHE).then(cache => {
+                  if (epoch === privateEpoch) return cache.put(event.request, response.clone());
+                }));
+              }
             } catch (error) {
               console.error('[service-worker/cache] API response write failed:', error?.message || error);
             }
@@ -288,7 +335,8 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(async () => {
-          const cached = epoch === privateEpoch && await caches.match(event.request, { cacheName: API_CACHE });
+          const cached = !(await isDeleted(identity)) && epoch === privateEpoch
+            && await caches.match(event.request, { cacheName: API_CACHE });
           if (cached) return cached;
           return new Response(JSON.stringify({ error: 'Offline and no cached data available' }), {
             status: 503,

@@ -131,8 +131,7 @@ async function processBillingEvent(event) {
     const status = user ? fact.status : null;
     const customer = user ? fact.customer || user.stripe_customer_id : null;
     const subscription = user ? fact.subscription : null;
-    // A lifecycle object's ID is itself the subscription ID.
-    const objectId = fact.lifecycle ? subscription : event.data.object.id || null;
+    const objectId = user ? event.data.object.id || null : null;
     // Roll back the claim too if the access write fails, so Stripe can retry.
     const claim = await tx.run(`INSERT INTO billing_webhook_events
       (event_id, event_type, effective_at, stripe_customer_id, stripe_subscription_id,

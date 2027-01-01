@@ -1,5 +1,6 @@
 import { getToken, getTokenClaims, clearToken, isAuthSessionCurrent } from './tokenStore.js'
-import { purgeDeletedAccountQueue } from './offlineQueue.js'
+import { fenceDeletedOwner, purgeDeletedAccountQueue } from './offlineQueue.js'
+import { queueOwnerId } from './offlineReplayPolicy.js'
 
 export function getUser() {
   try {
@@ -30,8 +31,9 @@ export function logout() {
   clearToken()
 }
 
-async function fencePrivateWrites() {
-  const controller = globalThis.navigator?.serviceWorker?.controller
+async function fencePrivateWrites(session, ownerId) {
+  const workers = globalThis.navigator?.serviceWorker
+  const controller = workers?.controller || (await workers?.getRegistration?.())?.active
   if (!controller) return
   const channel = new MessageChannel()
   let timer
@@ -41,7 +43,7 @@ async function fencePrivateWrites() {
       channel.port1.onmessage = ({ data }) => {
         if (data?.type === 'FORGE_PRIVATE_WRITES_DRAINED') resolve()
       }
-      controller.postMessage({ type: 'FORGE_PURGE_PRIVATE_DATA' }, [channel.port2])
+      controller.postMessage({ type: 'FORGE_PURGE_PRIVATE_DATA', ownerId, token: session.token }, [channel.port2])
     })
   } finally {
     clearTimeout(timer)
@@ -59,15 +61,26 @@ async function clearDeviceCaches(session) {
 
 export async function clearDeletedAccountData(session) {
   try {
+    if (!session?.token) return false
     let incomplete = false
-    // Retry each store once without preventing cleanup of the others or logout.
-    for (const clean of [fencePrivateWrites, purgeDeletedAccountQueue, clearDeviceCaches, () => sessionStorage.clear()]) {
-      if (!isAuthSessionCurrent(session)) return false
+    const ownerId = queueOwnerId(session, { deleting: true })
+    // A localStorage write failure must not prevent notifying the worker.
+    try { fenceDeletedOwner(ownerId) } catch { incomplete = true }
+    // Owner-specific cleanup stays safe if another account signs in. Only
+    // clear shared browser storage while the deleting session still owns it.
+    const steps = [
+      { clean: () => fencePrivateWrites(session, ownerId) },
+      { clean: () => purgeDeletedAccountQueue(session) },
+      { clean: () => clearDeviceCaches(session), shared: true },
+      { clean: () => sessionStorage.clear(), shared: true },
+    ]
+    for (const { clean, shared } of steps) {
+      if (shared && !isAuthSessionCurrent(session)) return false
       try {
-        await clean(session)
+        await clean()
       } catch {
-        if (!isAuthSessionCurrent(session)) return false
-        try { await clean(session) } catch { incomplete = true }
+        if (shared && !isAuthSessionCurrent(session)) return false
+        try { await clean() } catch { incomplete = true }
       }
     }
 
