@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { readTrainingRestriction } = require('../lib/trainingRestriction');
 const database = require('../db');
 const { dbGet } = database;
 const withPassiveCompatibilityMutation = database.withUserMutation || database.withPlanningInputMutation;
@@ -306,10 +307,12 @@ router.get('/today', auth, async (req, res) => {
     }
     const today = requestPlanningDate(req, { bodyKeys: [], queryKeys: ['date'] });
     const checkin = await dbGet('SELECT * FROM daily_checkins WHERE user_id=? AND checkin_date=?', [req.user.id, today]);
-    res.json(checkin || null);
+    const restriction = await readTrainingRestriction(req.user.id, database.dbAll);
+    // No synthetic check-in or edits to the athlete's recorded life flags.
+    res.json(restriction ? { ...checkin, restriction } : checkin || null);
   } catch(err) {
     console.error('[checkin] GET today failed:', err);
-    res.status(500).json({ error: 'Failed to fetch check-in' });
+    res.status(503).json({ error: 'Safety hold. Could not verify today’s check-in.' });
   }
 });
 

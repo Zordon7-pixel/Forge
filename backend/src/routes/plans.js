@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { readTrainingRestriction, restrictionError, unavailable } = require('../lib/trainingRestriction');
 const { dbGet, dbAll, dbRun, withPlanningInputMutation, withUserMutation } = require('../db');
 const auth = require('../middleware/auth');
 const { requirePremium } = require('../middleware/premiumGate');
@@ -6829,6 +6830,16 @@ async function applyPlanCandidate(userId, candidateId, body = {}, constraints = 
       return planningInputUnchanged({ status: 409, error: 'Candidate hash does not match.', code: 'CANDIDATE_HASH_MISMATCH' });
     }
 
+    // Under the same owner lock as injury writes, after idempotent replay
+    // but before a generic revision mismatch can obscure a new safety hold.
+    const restriction = await readTrainingRestriction(userId, tx.all);
+    if (restriction?.blocked) {
+      return planningInputUnchanged({
+        ...restrictionError(restriction),
+        error: restriction.message + ' Your saved plan was not changed.',
+      });
+    }
+
     const storedPlan = parseCandidateJson(row.candidate_plan_json, null);
     const storedFeasibility = String(storedPlan?.overall_feasibility || '').toLowerCase();
     if (storedFeasibility === 'unsafe') {
@@ -9058,6 +9069,24 @@ router.delete('/my/sessions/:sessionId', auth, async (req, res) => {
   }
 });
 
+// Direct starts and generated downloads have no bound canonical session.
+// Apply the accepted plan's scope as well as any newer injury evidence.
+router.unboundWorkoutRestriction = async function (userId, activity, { tx = null, planningDateLocal } = {}) {
+  const restriction = await readTrainingRestriction(userId, tx ? tx.all : dbAll);
+  if (restriction?.blocked) return restriction;
+  try {
+    const active = await getActivePlanForUser(userId, tx, { planningDateLocal });
+    if (!active) return restriction;
+    const manifest = await canonicalSurfaceManifestForActive(userId, active.row, tx ? tx.get : dbGet);
+    if (!manifest) return restriction;
+    if (manifest.status !== 'accepted') return unavailable;
+    const reason = workoutStartBlockReason(manifest, null, activity);
+    return reason ? { code: reason, blocked: true, message: 'Your current plan restricts this workout.' } : restriction;
+  } catch {
+    return unavailable;
+  }
+};
+
 router.post('/today/bodyweight-alternative', auth, async (req, res) => {
   try {
     const body = req.body || {};
@@ -9129,6 +9158,11 @@ router.post('/today/bodyweight-alternative', auth, async (req, res) => {
       return res.status(409).json({ error: 'This lift session is already completed' });
     }
 
+    const restriction = await router.unboundWorkoutRestriction(req.user.id, { kind: 'lift' }, { planningDateLocal: dateISO });
+    if (restriction) {
+      const { status, ...error } = restrictionError(restriction);
+      return res.status(status).json(error);
+    }
     const alternative = buildBodyweightAlternative({
       session: exactSession,
       sessionId,
@@ -9162,6 +9196,11 @@ router.post('/today/start-access', auth, async (req, res) => {
     }
     const active = await getActivePlanForUser(req.user.id, null, { planningDateLocal: dateISO });
     const manifest = active ? await canonicalSurfaceManifestForActive(req.user.id, active.row) : null;
+    const restriction = await readTrainingRestriction(req.user.id, dbAll);
+    if (restriction?.blocked) {
+      const { status, ...error } = restrictionError(restriction);
+      return res.status(status).json({ ...error, allowed: false, reasonCode: error.code, access: null });
+    }
     const decision = canonicalWorkoutStartDecision({
       manifest,
       access: req.body?.workout_start_access || null,
@@ -9184,7 +9223,7 @@ router.post('/today/start-access', auth, async (req, res) => {
     });
   } catch (err) {
     console.error('[plans/today/start-access] failed:', err.message);
-    return res.status(500).json({
+    return res.status(503).json({
       allowed: false,
       error: 'Could not verify workout safety.',
       code: 'WORKOUT_START_ACCESS_UNAVAILABLE',
@@ -9199,7 +9238,15 @@ router.get('/today', auth, async (req, res) => {
     if (dateISO === null) return res.status(400).json({ error: 'Invalid date' });
 
     const active = await getActivePlanForUser(req.user.id, null, { planningDateLocal: dateISO });
-    if (!active) return res.json({ today: null, execution: { hasPlan: false, hasDay: false, date: dateISO } });
+    const restriction = await readTrainingRestriction(req.user.id, dbAll);
+    if (restriction?.blocked || !active) {
+      // Keep assignment truth separate from today's permission to train. Do
+      // not expose a legacy prescription or a replayable manifest on hold.
+      return res.json({ today: null, execution: {
+        hasPlan: Boolean(active), hasDay: false, date: dateISO,
+        ...(restriction && { restriction, sessions: [], run: null, lift: null }),
+      } });
+    }
     const planViews = planSchema.planViewsForAssignment(parsePlan(active.row), active.row);
     const progress = active.source === 'assigned' ? planViews.progress : {};
     const parsed = withDurationEstimatePlanPayload(planViews.visiblePlan);
@@ -9242,7 +9289,10 @@ router.get('/today', auth, async (req, res) => {
 
     res.json({
       today: effortToday,
-      execution: withPlanAnchorPayload(withDurationEstimateExecutionPayload(execution, parsed), parsed),
+      execution: {
+        ...withPlanAnchorPayload(withDurationEstimateExecutionPayload(execution, parsed), parsed),
+        ...(restriction && { restriction }),
+      },
       ...anchorPayload,
       ...surfaceField,
     });
@@ -9254,7 +9304,7 @@ router.get('/today', auth, async (req, res) => {
     }).catch((queueErr) => console.error('[plans/today] exercise image review queue failed:', queueErr.message));
   } catch (err) {
     console.error('[plans] GET today failed:', err);
-    res.status(500).json({ error: 'Failed to fetch today' });
+    res.status(503).json({ error: 'Safety hold. Could not verify today’s workout.', code: unavailable.code });
   }
 });
 

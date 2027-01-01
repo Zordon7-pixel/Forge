@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {
+  currentTrainingRestriction,
   deriveRacePlanReconciliation,
   deriveTravelTrainingChoices,
   normalizeTravelWorkoutOverride,
@@ -95,6 +96,27 @@ const ordinaryRun = deriveTravelTrainingChoices({
 })
 assert.equal(ordinaryRun.shouldPrompt, false, 'ordinary planned run does not add duplicate coaching')
 assert.equal(ordinaryRun.needsLocation, true, 'an unfinished scheduled run is relevant before location is known')
+// Stale daily details can race a newer injury read on both Dashboard and Plan.
+for (const activeInjury of [{ id: 'neck', pain_level: 9 }, { unknown: true }]) {
+  const checkinData = { life_flags: '["traveling"]' }
+  const restriction = currentTrainingRestriction(runExecution, checkinData, activeInjury)
+  assert.equal(restriction.blocked, true)
+  assert.match(restriction.message, /safety hold/i)
+  const travel = deriveTravelTrainingChoices({ execution: runExecution, checkinData, activeInjury,
+    readiness: { available: true, score: 95 }, travelContext: { status: 'away' } })
+  assert.deepEqual(travel.choices, [])
+  assert.equal(travel.needsLocation, false)
+}
+const advisory = { blocked: false, code: 'ACTIVE_INJURY' }
+const hold = { blocked: true, code: 'INJURY_HOLD' }
+for (const [execution, checkinData] of [
+  [{ ...runExecution, restriction: hold }, { restriction: advisory }],
+  [{ ...runExecution, restriction: advisory }, { restriction: hold }],
+]) {
+  assert.equal(currentTrainingRestriction(execution, checkinData), hold)
+  assert.deepEqual(deriveTravelTrainingChoices({ execution, checkinData, readiness: green }).choices, [])
+}
+
 const scheduledRunWithoutReadiness = deriveTravelTrainingChoices({
   execution: runExecution,
   readiness: { available: false, score: null, band: null },

@@ -1,4 +1,6 @@
 const router = require('express').Router();
+const { requestPlanningDate } = require('../lib/requestPlanningDate');
+const { restrictionError } = require('../lib/trainingRestriction');
 const { dbGet, dbAll, dbRun, withPlanningInputMutation } = require('../db');
 const auth = require('../middleware/auth');
 const { aiUsageWindows, canUseAiFeedback, resolveEntitlement } = require('../lib/betaAccess');
@@ -68,10 +70,22 @@ router.post('/start', auth, async (req, res) => {
     const { muscle_groups } = req.body;
     const id = uuidv4();
     const started_at = new Date().toISOString();
-    await withPlanningInputMutation(req.user.id, (tx) => tx.run(
-      'INSERT INTO workout_sessions (id, user_id, started_at, muscle_groups) VALUES (?, ?, ?, ?)',
-      [id, req.user.id, started_at, JSON.stringify(muscle_groups || [])]
-    ));
+    const upper = ['chest', 'back', 'shoulders', 'arms', 'core'];
+    const upperOnly = Array.isArray(muscle_groups) && muscle_groups.length > 0
+      && muscle_groups.every(group => upper.includes(String(group).toLowerCase()));
+    const activity = { kind: 'lift', workoutFamily: upperOnly ? 'strength_upper' : 'strength_full_body' };
+    const denied = await withPlanningInputMutation(req.user.id, async (tx) => {
+      const restriction = await require('./plans').unboundWorkoutRestriction(req.user.id, activity, {
+        tx, planningDateLocal: requestPlanningDate(req),
+      });
+      if (restriction?.blocked) return planningInputUnchanged(restrictionError(restriction));
+      await tx.run(
+        'INSERT INTO workout_sessions (id, user_id, started_at, muscle_groups) VALUES (?, ?, ?, ?)',
+        [id, req.user.id, started_at, JSON.stringify(muscle_groups || [])]
+      );
+      return null;
+    });
+    if (denied) return res.status(denied.status).json({ error: denied.error, code: denied.code });
     res.status(201).json({ session: { id, started_at, muscle_groups: muscle_groups || [] } });
   } catch (err) {
     if (err.message && err.message.includes('FOREIGN KEY')) {

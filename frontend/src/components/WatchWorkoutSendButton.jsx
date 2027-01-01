@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, ChevronRight, Copy, FileDown, Watch, X } from 'lucide-react'
 import track from '../lib/track'
+import { authorizeWorkoutStart } from '../lib/dailyExecution'
+import { canonicalWorkoutStartAccess, workoutStartErrorMessage } from '../lib/todayPlanAccess'
 import { canonicalRunGoalLabel, workoutPhaseLabel } from '../lib/treadmillPresentation'
 import WatchDeliveryService from '../services/WatchDeliveryService'
 import { athleteWatchAvailabilityMessage, isInternalWatchDiagnostic } from '../services/watchWorkoutAvailability'
@@ -135,6 +137,7 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
 
   const copyWorkout = async () => {
     try {
+      if (!await verifyDelivery()) return
       await navigator.clipboard.writeText(workoutText)
       setStatus('Copied workout details.')
       setError('')
@@ -142,6 +145,26 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
       setError('Could not copy workout details.')
       setStatus('')
     }
+  }
+
+  // The report or accepted revision may have changed while the preview
+  // was open. Verify again at the last user action before delivery.
+  const verifyDelivery = async () => {
+    const run = structuredWorkout?.kind === 'run'
+    const manifest = structuredWorkout?.canonical_manifest
+    const session = manifest?.sessions?.find(item => item.session_id === structuredWorkout.session_id)
+    const expectedAccess = session && canonicalWorkoutStartAccess(manifest, session)
+    if (canonical && !expectedAccess) {
+      setError('Watch export requires a verified workout.')
+      return false
+    }
+    const decision = await authorizeWorkoutStart({
+      sessionId: canonical ? structuredWorkout.session_id : null,
+      expectedAccess,
+      activity: run ? { kind: 'run', safetyScope: ['IMPACT'] } : { kind: 'lift' },
+    })
+    if (!decision.allowed) setError(workoutStartErrorMessage(decision.reasonCode))
+    return decision.allowed
   }
 
   const sendWorkout = async () => {
@@ -160,6 +183,7 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
     setError('')
     setStatus('')
     try {
+      if (!await verifyDelivery()) return
       await WatchDeliveryService.send(workout)
       track('recommendation_followed', { via: 'watch' })
       setStatus('Sent to watch.')
@@ -179,6 +203,10 @@ export default function WatchWorkoutSendButton({ workout, treadmillView = null, 
     setError('')
     setStatus('')
     try {
+      if (!await verifyDelivery()) {
+        setFitExportOpen(false)
+        return
+      }
       const result = await WatchDeliveryService.exportWorkoutFitFile(structuredWorkout)
       if (result?.cancelled) return
       track('recommendation_followed', { via: 'fit_export' })

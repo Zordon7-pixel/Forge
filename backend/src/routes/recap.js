@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { requestPlanningDate } = require('../lib/requestPlanningDate');
 const { dbGet, dbAll } = require('../db');
 const auth = require('../middleware/auth');
 const { ACCESS_QUERY, resolveEntitlement } = require('../lib/betaAccess');
@@ -61,7 +62,7 @@ function deterministicWeeklyInsight(summary) {
   return 'Your training load looks steady and sustainable. Keep stacking easy miles while protecting your strength work.';
 }
 
-async function buildWeeklyRecap(userId, { isPro = false } = {}) {
+async function buildWeeklyRecap(userId, { isPro = false, planningDateLocal } = {}) {
   const today = new Date();
   const weekStartDate = new Date(today);
   weekStartDate.setDate(today.getDate() - 6);
@@ -132,14 +133,16 @@ async function buildWeeklyRecap(userId, { isPro = false } = {}) {
     mileageVsLastWeek,
   };
 
-  // Free users: deterministic summary only; Pro users: full AI analysis
-  let insight;
-  if (isPro) {
-    const aiInsight = await generateWeeklyInsight({ userId, weekLabel, summary });
-    insight = aiInsight || deterministicWeeklyInsight(summary);
-  } else {
-    insight = deterministicWeeklyInsight(summary);
+  // Neither the AI nor the zero-run fallback may prescribe training over a hold.
+  const check = () => require('./plans').unboundWorkoutRestriction(userId,
+    { kind: 'run', safetyScope: ['IMPACT'] }, { planningDateLocal });
+  let restriction = await check();
+  let aiInsight;
+  if (!restriction && isPro) {
+    aiInsight = await generateWeeklyInsight({ userId, weekLabel, summary });
+    restriction = await check();
   }
+  const insight = restriction?.message || aiInsight || deterministicWeeklyInsight(summary);
 
   return {
     ...summary,
@@ -248,7 +251,7 @@ router.get('/weekly', auth, async (req, res) => {
   try {
     const user = await dbGet(ACCESS_QUERY, [req.user.id]);
     const isPro = resolveEntitlement(user).effectivePremiumAccess;
-    const recap = await buildWeeklyRecap(req.user.id, { isPro });
+    const recap = await buildWeeklyRecap(req.user.id, { isPro, planningDateLocal: requestPlanningDate(req) });
     recap.is_pro = isPro;
     res.json(recap);
   } catch (err) { res.status(500).json({ error: 'Weekly recap failed' }); }

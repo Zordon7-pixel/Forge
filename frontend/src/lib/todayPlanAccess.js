@@ -160,6 +160,9 @@ export function workoutStartDecision({
   expectedAccess,
   requireBoundAccess = false,
 } = {}) {
+  if (execution?.restriction?.blocked) {
+    return { allowed: false, reasonCode: execution.restriction.code, access: null, session: null }
+  }
   const surface = objectValue(execution?.surface)
   if (!surface || surface.status === 'legacy') {
     if (expectedAccess || requireBoundAccess) {
@@ -200,6 +203,8 @@ export function workoutStartDecision({
 }
 
 export function workoutStartErrorMessage(reasonCode) {
+  if (reasonCode === 'INJURY_HOLD') return 'Safety hold. Review your injury report before resuming training.'
+  if (reasonCode === 'RESTRICTIONS_UNAVAILABLE') return 'Safety hold. Injury information is unavailable. Try again before training.'
   if (reasonCode === 'FULL_REST') return 'Your current safety plan calls for full rest, so workouts cannot start.'
   if (reasonCode === 'NO_RUNNING') return 'Running is currently restricted by your safety plan.'
   if (reasonCode === 'NO_LOWER_BODY') return 'Lower-body training is currently restricted by your safety plan.'

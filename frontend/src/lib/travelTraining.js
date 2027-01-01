@@ -187,6 +187,21 @@ export function normalizeTravelWorkoutOverride(value) {
   return buildTravelRecoveryWorkout({ date: value.date })
 }
 
+// The live check-in and daily plan load independently. A hold on either
+// response wins over an older advisory or a positive readiness score.
+export function currentTrainingRestriction(execution, checkinData, activeInjury) {
+  const sources = [execution?.restriction, checkinData?.restriction]
+  const hold = sources.find(item => item?.blocked)
+  if (hold) return hold
+  if (activeInjury?.unknown) return { blocked: true, message: 'Safety hold. Injury information is unavailable. Refresh to try again.' }
+  if (hasActiveInjury(activeInjury) && (activeInjury?.pain_level >= 8 || activeInjury?.pain_level == null)) {
+    return { blocked: true, message: 'Safety hold. Your active injury takes precedence over readiness. Review the report before training.' }
+  }
+  return sources.find(Boolean) || (hasActiveInjury(activeInjury) || checkinLifeFlags(checkinData).includes('injured')
+    ? { blocked: false, message: 'Review your active injury before training.' }
+    : null)
+}
+
 export function deriveTravelTrainingChoices({
   execution,
   checkinData,
@@ -205,12 +220,12 @@ export function deriveTravelTrainingChoices({
   const scheduledLift = !restBlocked && execution?.lift && execution.lift.completed !== true
     ? execution.lift
     : null
-  const injuryBlocked = hasActiveInjury(activeInjury) || lifeFlags.includes('injured')
+  const injuryBlocked = Boolean(currentTrainingRestriction(execution, checkinData, activeInjury))
   const readinessTruth = readinessState(readiness)
   const choices = []
   const safeToTrain = !injuryBlocked && readinessTruth.available && !readinessTruth.poor
   const runAlreadyComplete = hasRunRecordedToday === true
-  const scheduledRunState = runAlreadyComplete ? null : runRouteState(execution)
+  const scheduledRunState = runAlreadyComplete || injuryBlocked ? null : runRouteState(execution)
 
   if (scheduledRunState) {
     choices.push({

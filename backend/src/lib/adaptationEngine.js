@@ -1851,6 +1851,7 @@ function proposalMatchesPlanVersion(proposal = {}, planVersion) {
 }
 
 module.exports = {
+  normalizeInjurySeverity,
   COMPLETION_OUTCOMES,
   parseISODate,
   toISODate,

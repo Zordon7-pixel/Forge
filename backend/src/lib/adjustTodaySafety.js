@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const { dbAll, dbGet } = require('../db');
+const { buildReadinessBand } = require('./healthSignals');
 const { deriveAction } = require('./checkinOverride');
 const { isISODate } = require('./requestPlanningDate');
 const { summarizeRecentRunLoad } = require('./recentRunLoad');
@@ -92,6 +93,8 @@ function heldAdjustment({ hold, recoveryOnly }, signals) {
     recommendation: (recoveryOnly ? 'Skip intense training and keep it light. ' : 'Skip today’s workout. ') + hold,
     adjusted_intensity: 'light',
     skip_reason: hold,
+    ...(!recoveryOnly && signals.available && buildReadinessBand(signals.readinessScore).band === 'GREEN'
+      && { policy_conflict: { review_required: true, reason: 'Safety hold takes precedence over high readiness.' } }),
     readiness_score: null,
     health_summary: null,
     health_signals: { available: signals.available, readinessScore: signals.readinessScore, metrics: signals.metrics },

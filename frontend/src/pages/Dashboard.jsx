@@ -25,6 +25,8 @@ import { getAuthSession, isAuthSessionCurrent, subscribeAuthSession } from '../l
 import { consumeOnboardingNotice } from '../lib/onboardingHandoff'
 import { isRunningActivity } from '../lib/activityType'
 import { combineRecentActivity } from '../lib/recentActivity'
+import { currentTrainingRestriction } from '../lib/travelTraining'
+import TrainingRestrictionNotice from '../components/TrainingRestrictionNotice'
 import TravelTrainingPrompt from '../components/TravelTrainingPrompt'
 import CoachsLogCard from '../components/CoachsLogCard'
 import { WeeklyRecapDialog } from './WeeklyRecap'
@@ -309,7 +311,6 @@ export default function Dashboard() {
   const [checkinData, setCheckinData] = useState(null)
   const [activeInjury, setActiveInjury] = useState(null)
   const [injurySafetyAvailable, setInjurySafetyAvailable] = useState(false)
-  const [injuryBannerDismissed, setInjuryBannerDismissed] = useState(false)
   const [weeklyRecap, setWeeklyRecap] = useState(null)
   const [showWeeklyRecap, setShowWeeklyRecap] = useState(false)
   const [weeklyRecapOpen, setWeeklyRecapOpen] = useState(false)
@@ -418,9 +419,7 @@ export default function Dashboard() {
         setLifts(Array.isArray(liftsRes.data) ? liftsRes.data : liftsRes.data?.lifts || [])
         setWorkoutSessions(Array.isArray(workoutsRes.data?.sessions) ? workoutsRes.data.sessions : [])
         setWarning(warningRes.data?.warning === true)
-        if (checkinRes.data) {
-          setCheckinData(checkinRes.data)
-        }
+        setCheckinData(checkinRes.data || null)
         if (goalRes.data) {
           setGoalMode(goalRes.data.mode || 'auto')
           setManualGoalMiles(goalRes.data.miles || null)
@@ -440,7 +439,7 @@ export default function Dashboard() {
         const gearShoes = gearRes.data?.shoes || []
         setShoeAlerts(gearShoes.filter((shoe) => Boolean(shoe.alert)))
         setActiveInjury((injuryRes.data?.injuries || [])[0] || null)
-        setInjurySafetyAvailable(injuryRes.data?.safetyUnavailable !== true)
+        setInjurySafetyAvailable(Array.isArray(injuryRes.data?.injuries) && injuryRes.data.safetyUnavailable !== true)
         setWeeklyCalories(recapRes.data?.totalCalories || 0)
         setWeeklyRecap(recapRes.data || null)
         setNextRecommendation(recommendationRes.data || null)
@@ -610,10 +609,6 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => {
-    setInjuryBannerDismissed(false)
-  }, [activeInjury?.id])
-
-  useEffect(() => {
     let timeoutId
     const triggerFlash = (flushedCount) => {
       if (!flushedCount || flushedCount < 1) return
@@ -676,7 +671,8 @@ export default function Dashboard() {
   // back to the legacy recommendation.
   const calendarRec = useMemo(() => recommendationFromExecution(execution), [execution])
   const calendarOwnsToday = Boolean(execution?.hasPlan && execution?.hasDay)
-  const effectiveRecommendation = calendarRec || (calendarOwnsToday ? null : nextRecommendation)
+  const restriction = currentTrainingRestriction(execution, checkinData, injurySafetyAvailable ? activeInjury : { unknown: true })
+  const effectiveRecommendation = restriction ? null : calendarRec || (calendarOwnsToday ? null : nextRecommendation)
   const hasRunRecordedToday = useMemo(() => {
     const todayISO = localDateISO()
     return runs.some((run) => isRunningActivity(run) && runOccurredOnDate(run, todayISO))
@@ -694,7 +690,6 @@ export default function Dashboard() {
   const showLoadWarning = loadAnalysis && ['elevated', 'high', 'danger'].includes(loadAnalysis.loadStatus) && Date.now() > loadWarningDismissedUntil
   const complianceColor = compliance?.score >= 80 ? 'var(--success)' : compliance?.score >= 50 ? 'var(--accent)' : 'var(--danger)'
   const periodLabels = { day: 'Today', week: t('dashboard.thisWeek'), month: 'This Month', year: 'This Year', all: 'All Time' }
-  const injuryDismissed = injuryBannerDismissed || (activeInjury && activeInjury.id && localStorage.getItem(`forge-injury-dismissed-${activeInjury.id}`) === '1')
   const decideTrainingGap = useCallback(async (decision) => {
     const isPreview = !trainingGapProposal?.id && trainingGapProposal?.decisionStatus === 'preview'
     if ((!trainingGapProposal?.id && !isPreview) || trainingGapDecision || !['accept', 'keep'].includes(decision)) return
@@ -775,6 +770,7 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-4">
+      <TrainingRestrictionNotice restriction={restriction} />
       <PlanEmptyState execution={execution} />
       {showSyncedFlash && (
         <div className="rounded-xl p-2 text-sm font-semibold" style={{ background: 'rgba(34,197,94,0.18)', border: '1px solid rgba(34,197,94,0.45)', color: '#16a34a' }}>
@@ -822,38 +818,6 @@ export default function Dashboard() {
           onExpandedChange={setCoachsLogExpanded}
         />
       </div>
-
-      {!injuryDismissed && activeInjury && activeInjury.id && (
-        <div className="rounded-xl p-4" style={{ background: 'var(--accent-dim)', border: '1px solid var(--accent)' }}>
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-bold" style={{ color: '#0f1117' }}>
-                Recovery Mode — {activeInjury.body_part || 'Injury'} — Est. return: {activeInjury.date || '--'}
-              </p>
-              <p className="text-xs mt-1" style={{ color: '#0f1117' }}>
-                Your plan has been adjusted for recovery. Focus on PT and low-impact activity.
-              </p>
-            </div>
-            <button
-              onClick={async () => {
-                try {
-                  await api.delete('/injury/active')
-                } catch (error) {
-                  console.error('[dashboard/injury] dismiss failed:', error?.message || error)
-                }
-                localStorage.setItem(`forge-injury-dismissed-${activeInjury.id}`, '1')
-                setInjuryBannerDismissed(true)
-                setActiveInjury(null)
-              }}
-              className="rounded-md p-1"
-              style={{ background: 'transparent', color: '#0f1117' }}
-              aria-label="Dismiss injury warning"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-      )}
 
       {showWeeklyRecap && weeklyRecap && (
         <section className="card-hero dashboard-weekly-recap" aria-labelledby="dashboard-weekly-recap-title" data-dashboard-card-family="recap">
@@ -910,7 +874,7 @@ export default function Dashboard() {
         dateISO={localDateISO()}
       />
 
-      {shouldPromoteTomorrow(dashboardNow) && (
+      {!restriction?.blocked && shouldPromoteTomorrow(dashboardNow) && (
         <TomorrowPlanCard
           plan={tomorrowPlan}
           onOpenPlan={() => navigate('/plan', { state: { focusDateISO: tomorrowPlan.dateISO } })}

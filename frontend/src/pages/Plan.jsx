@@ -24,10 +24,11 @@ import {
 } from '../lib/planCalendar'
 import { withActiveRunReturnTarget } from '../lib/activeRunControls'
 import { resolveReadiness } from '../lib/truthConsistency'
-import { deriveRacePlanReconciliation } from '../lib/travelTraining'
+import { currentTrainingRestriction, deriveRacePlanReconciliation } from '../lib/travelTraining'
 import { deleteActivePlan, removeScheduledWorkout } from '../lib/selfServiceRemoval'
 import { buildWeeklyRunBrief } from '../lib/weeklyRunBrief'
 import { executionAllowsSession, fetchDailyExecution } from '../lib/dailyExecution'
+import TrainingRestrictionNotice from '../components/TrainingRestrictionNotice'
 import TravelTrainingPrompt from '../components/TravelTrainingPrompt'
 import {
   buildScheduleRebuildRequest,
@@ -260,7 +261,7 @@ export default function Plan() {
       if (runsRes) setRuns(Array.isArray(runsRes.data) ? runsRes.data : Array.isArray(runsRes.data?.runs) ? runsRes.data.runs : [])
       setTravelCheckin(checkinRes.data || null)
       setTravelActiveInjury((injuryRes.data?.injuries || [])[0] || null)
-      setTravelInjurySafetyAvailable(injuryRes.data?.safetyUnavailable !== true)
+      setTravelInjurySafetyAvailable(Array.isArray(injuryRes.data?.injuries) && injuryRes.data.safetyUnavailable !== true)
       setTravelReadinessData(readinessRes.data || null)
       setWeeklyGear({
         available: gearRes.data?.unavailable !== true,
@@ -362,6 +363,8 @@ export default function Plan() {
   }, [])
 
   const today = todayISO()
+  const restriction = currentTrainingRestriction(todayExecution, travelCheckin,
+    travelInjurySafetyAvailable ? travelActiveInjury : { unknown: true })
   const todayExecutionReady = todayExecutionStatus === 'ready'
     && todayExecution?.date === today
   const completedSet = useMemo(
@@ -869,6 +872,7 @@ export default function Plan() {
   }
 
   const currentExecutionAllows = (session, kind) => {
+    if (restriction?.blocked) return false
     if (!selectedDay || selectedDay.dateISO !== today) return true
     return todayExecutionReady
       && executionAllowsSession(todayExecution, session, kind)
@@ -1095,6 +1099,7 @@ export default function Plan() {
   return (
     <ProGate message="Adaptive training plans are a Pro feature">
       <div className="space-y-4">
+        <TrainingRestrictionNotice restriction={restriction} />
         {/* No active plan: setup lives in one Create / Manage flow. */}
         {!myPlan && (
           <div className="rounded-xl p-5" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
@@ -1229,6 +1234,7 @@ export default function Plan() {
               removalNotice={sessionRemovalNotice}
               allowSessionRemoval={selectedDay.dateISO >= today}
               isScheduledToday={selectedDay.dateISO === today}
+              trainingHold={restriction?.blocked ? restriction : null}
               executionAuthority={todayExecution}
               executionAuthorityReady={todayExecutionReady}
               routePlanner={routePlannerStatus.available && routePlannerWorkout?.distanceMiles > 0 && currentExecutionAllows(selectedRunSession, 'run') ? (
@@ -1255,7 +1261,7 @@ export default function Plan() {
                 completedSet={completedSet}
                 todayISO={today}
                 recordedRunsByDate={recordedRunsByDate}
-                weeklyBrief={weeklyBrief}
+                weeklyBrief={restriction?.blocked ? null : weeklyBrief}
                 onPrevWeek={() => goToWeek(Math.max(1, currentWeek - 1))}
                 onNextWeek={() => goToWeek(Math.min(weekCount || currentWeek, currentWeek + 1))}
                 onOpenDay={(day) => setSelectedDayISO(day.dateISO)}

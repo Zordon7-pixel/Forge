@@ -130,27 +130,26 @@ export function planSessionIdFromState(state) {
 export async function fetchDailyExecution(dateISO = localDateISO(), { forgeAuthSession } = {}) {
   const url = `/plans/today?date=${encodeURIComponent(dateISO)}`;
   const res = forgeAuthSession ? await api.get(url, { forgeAuthSession }) : await api.get(url);
-  return normalizeExecution(res && res.data);
+  if (typeof res?.data?.execution?.hasPlan !== 'boolean') {
+    throw new Error('Could not verify workout safety.');
+  }
+  return normalizeExecution(res.data);
 }
 
 // Refresh, locally fail closed, then ask the server to verify the exact same
 // manifest/revision/safety envelope immediately before a canonical start.
-// Legacy starts skip the new endpoint so flag-off behavior is unchanged.
+// Legacy plans receive live restrictions in the fresh Today response.
 export async function authorizeWorkoutStart({
   sessionId = null,
   activity = {},
   expectedAccess,
   dateISO = localDateISO(),
-  failClosed = false,
 } = {}) {
   let execution;
   try {
     execution = await fetchDailyExecution(dateISO);
-  } catch (error) {
-    if (!expectedAccess && !failClosed) {
-      return { allowed: true, reasonCode: null, access: null, session: null, legacy: true, unverifiedLegacy: true };
-    }
-    return { allowed: false, reasonCode: 'WORKOUT_START_ACCESS_UNAVAILABLE', access: null, session: null };
+  } catch {
+    return { allowed: false, reasonCode: 'RESTRICTIONS_UNAVAILABLE', access: null, session: null };
   }
   const local = workoutStartDecision({
     execution,

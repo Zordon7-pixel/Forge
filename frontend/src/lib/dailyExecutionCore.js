@@ -322,8 +322,9 @@ export function normalizeExecution(body) {
       surface,
     };
   }
-  if (surface.status === 'blocked') {
+  if (exec.restriction?.blocked || surface.status === 'blocked') {
     return {
+      ...(exec.restriction && { restriction: exec.restriction }),
       hasPlan: exec.hasPlan === true,
       hasDay: exec.hasDay === true,
       isRest: exec.isRest === true,
@@ -338,7 +339,7 @@ export function normalizeExecution(body) {
       sessions: [],
       run: null,
       lift: null,
-      legacyToday: (body && body.today) || null,
+      legacyToday: exec.restriction?.blocked ? null : (body && body.today) || null,
       surface,
     };
   }
@@ -358,6 +359,7 @@ export function normalizeExecution(body) {
     isExecutableSession(session) && !isRestSession(session)
   ));
   return {
+    ...(exec.restriction && { restriction: exec.restriction }),
     hasPlan: exec.hasPlan === true,
     hasDay: exec.hasDay === true,
     isRest: exec.isRest === true,

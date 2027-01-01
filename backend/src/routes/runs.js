@@ -1,4 +1,6 @@
 const router = require('express').Router();
+const { requestPlanningDate } = require('../lib/requestPlanningDate');
+const { restrictionError } = require('../lib/trainingRestriction');
 const { dbGet, dbAll, dbRun, withPlanningInputMutation } = require('../db');
 const auth   = require('../middleware/auth');
 const { v4: uuidv4, validate: uuidValidate } = require('uuid');
@@ -531,8 +533,15 @@ async function buildNextRecommendation(userId, { includeBrief = false } = {}) {
     return recommendation;
 }
 
+function runRestriction(req) {
+  return require('./plans').unboundWorkoutRestriction(req.user.id,
+    { kind: 'run', safetyScope: ['IMPACT'] }, { planningDateLocal: requestPlanningDate(req) });
+}
+
 router.get('/next-recommendation', auth, async (req, res) => {
   try {
+    const restriction = await runRestriction(req);
+    if (restriction) return res.json({ recommendationType: 'rest', reason: restriction.message, restriction });
     res.json(await buildNextRecommendation(req.user.id, { includeBrief: true }));
   } catch (err) {
     res.status(500).json({ error: 'Recommendation failed' });
@@ -542,6 +551,11 @@ router.get('/next-recommendation', auth, async (req, res) => {
 router.get('/today-workout.tcx', auth, async (req, res) => {
   try {
     const recommendation = await buildNextRecommendation(req.user.id);
+    const restriction = await runRestriction(req);
+    if (restriction) {
+      const { status, ...error } = restrictionError(restriction);
+      return res.status(status).json(error);
+    }
     if (!recommendation.structure?.length) {
       res.status(404).json({ error: 'No structured workout for today' });
       return;

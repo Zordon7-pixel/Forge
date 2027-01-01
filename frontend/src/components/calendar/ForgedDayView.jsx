@@ -433,6 +433,7 @@ export default function ForgedDayView({
   removalNotice = '',
   allowSessionRemoval = false,
   isScheduledToday = true,
+  trainingHold = null,
   executionAuthority = null,
   executionAuthorityReady = false,
   routePlanner = null,
@@ -605,6 +606,19 @@ export default function ForgedDayView({
             )
           })}
         </div>
+      </section>
+    )
+  }
+
+  if (trainingHold) {
+    return (
+      <section className="forged-cal forged-paper p-4">
+        <button type="button" onClick={onBack} className="inline-flex min-h-11 items-center">
+          <ChevronLeft size={15} /> Calendar
+        </button>
+        <h3 className="font-bold">{dateLabel}</h3>
+        <p className="mt-2 text-sm">Your saved workouts are unchanged. Starts and exports are on hold.</p>
+        {renderRecordedRuns()}
       </section>
     )
   }
