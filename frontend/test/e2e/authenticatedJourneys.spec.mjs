@@ -3959,6 +3959,12 @@ for (const route of ['/plan', '/log-run']) {
     const state = await installAuthenticatedApi(page, { responses: [
       ['GET /api/plans/my', fixture],
       ['GET /api/plans/today', { ...fixture, ...executionWith({ run }) }],
+      ['POST /api/plans/today/start-access', ({ body }) => {
+        const access = body.workout_start_access
+        const allowed = access?.manifest?.safety_action === 'NORMAL'
+          && access.manifest.safety_state_hash === fixture.surface_manifest.identity.safety_state_hash
+        return { allowed, access, legacy: false }
+      }],
       ['GET /api/strava/status', { connected: false }],
     ] })
     // Exercise the actual send, clipboard and file handlers without a device.
@@ -4058,7 +4064,9 @@ for (const route of ['/plan', '/log-run']) {
     await send.click()
     await expect(panel).toContainText('Sent to watch.')
     expect(await page.evaluate(() => window.watchSends[2])).toEqual(outdoor)
-    expect(state.requests.filter(r => r.method !== 'GET' && r.pathname.startsWith('/api/plans'))).toEqual([])
+    // Three sends, two copies and one FIT export must each verify the current revision.
+    const checks = state.requests.filter(r => r.method !== 'GET' && r.pathname.startsWith('/api/plans'))
+    expect(checks).toMatchObject(Array(6).fill({ method: 'POST', pathname: '/api/plans/today/start-access' }))
     assertCleanApiAndRuntime(state, errors)
   })
 }
@@ -4168,8 +4176,15 @@ for (const source of ['free', 'beta', 'subscription']) {
     await expect(page).toHaveURL(/\/run\/recap\/[a-f0-9-]{36}$/i)
     expect(new URL(page.url()).pathname).toBe('/run/recap/' + saved.id)
     await expect(page.getByRole('tab', { name: 'Summary' })).toBeVisible()
-    const [me, detail] = await Promise.all([page.waitForResponse('**/api/auth/me'),
-      page.waitForResponse('**/api/runs/' + saved.id), page.reload()])
+    // Ignore requests still in flight from the original recap document.
+    const committed = page.waitForEvent('framenavigated', frame => frame === page.mainFrame())
+    const responseAfterReload = async url => {
+      await committed
+      const request = await page.waitForRequest(url)
+      return request.response()
+    }
+    const [me, detail] = await Promise.all([responseAfterReload('**/api/auth/me'),
+      responseAfterReload('**/api/runs/' + saved.id), page.reload()])
     expect((await me.json()).user).toMatchObject({ id, age: 37, weight_lbs: 205, waiver_current: true })
     expect((await detail.json()).run).toMatchObject({ id: saved.id, user_id: id, distance_miles: 2,
       duration_seconds: 1440, plan_session_id: null })
