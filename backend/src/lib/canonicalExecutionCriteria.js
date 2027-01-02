@@ -66,26 +66,30 @@ function buildExecutionCriteria(session, source = {}) {
   const strength = family.startsWith('strength_');
   const hyrox = family.startsWith('hyrox_');
   const familyCriteria = strength || hyrox;
-  const dose = work.map(({ step, count: n }) => `${n > 1 ? `${n} × ` : ''}${targetText(step.target)}`).join('; ');
+  // Keep the short success block focused on per-segment authority. The graph
+  // retains every prescribed target; only a single WORK leaf needs its dose here.
+  const dose = work.length === 1 ? work.map(({ step, count: n }) =>
+    `${n > 1 ? `${n} × ` : ''}${targetText(step.target)}`).join('') : '';
+  const detail = dose ? `: ${dose}` : '';
   let success;
   let adjust;
   let stop = [];
   if (strength) {
-    success = [`Complete each exercise's prescribed sets and repetitions with controlled technique: ${dose}.`];
+    success = [`Complete each exercise's prescribed sets and repetitions with controlled technique${detail}.`];
     adjust = 'Reduce load or sets if technique fades.';
     stop = ['Stop if technique cannot be controlled.'];
   } else if (hyrox) {
     success = session.partial_race_order_cluster ? [{ code: 'PAIRS_COMPLETED_IN_ORDER',
       station_ids: [...session.partial_race_order_cluster.station_ids], stop_criteria_breach: false }]
-      : [`Complete the prescribed ${running.length ? 'run/station sequence' : 'station work'} with controlled technique, each at its own target: ${dose}.`];
+      : [`Complete the prescribed ${running.length ? 'run/station sequence' : 'station work'} with controlled technique, each at its own prescribed target${detail}.`];
     adjust = family === 'hyrox_partial_simulation'
       ? 'Reduce station volume within the contribution gate if control fades.'
       : 'Reduce station load or volume if control fades.';
     stop = ['Stop if station control is lost.'];
   } else if (running.length) {
     success = [repetitions
-      ? `Complete ${count} work repetitions, each at its own target: ${dose}.`
-      : `Finish ${running.length > 1 ? 'each work segment at its own target: ' : ''}${dose}.`];
+      ? `Complete ${count} work repetitions, each at its own prescribed target${detail}.`
+      : work.length > 1 ? 'Finish each work segment at its own prescribed target.' : `Finish ${dose}.`];
     adjust = EASY.has(family) ? 'Slow or walk if effort rises above target.'
       : repetitions ? family === 'interval_run'
         ? 'Extend recovery or cut remaining repetitions if targets slip.'

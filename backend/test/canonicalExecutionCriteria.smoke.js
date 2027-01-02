@@ -167,6 +167,90 @@ function run() {
     assert.ok(s.stop_criteria.includes('Stop when station control is lost.'));
     checkSafety(s); checkBound(s);
   });
+  for (const repeat of [false, true]) {
+    check('eight distinct WORK targets stay concise and segment-specific repeat=' + repeat, () => {
+      const input = inputFor('threshold_run', { repeat, target: { duration_s: 600,
+        pace_range_s_per_km: { minimum: 270, maximum: 285 }, rpe_range: { minimum: 3, maximum: 4 } } });
+      const steps = input.source.adaptive_prescription.steps;
+      const template = repeat ? steps[1].children[0] : steps[1];
+      const work = Array.from({ length: 8 }, (_, i) => ({ ...structuredClone(template),
+        step_id: 'distinct-work-' + i, order: i + (repeat ? 1 : 2),
+        target: { ...structuredClone(template.target), duration_s: 300 + i * 60,
+          pace_range_s_per_km: { minimum: 270 + i * 10, maximum: 285 + i * 10 },
+          rpe_range: { minimum: 3 + i * 0.5, maximum: 4 + i * 0.5 } } }));
+      if (repeat) steps[1].children = [...work, { ...steps[1].children[1], order: 9 }];
+      else {
+        steps.splice(1, 1, ...work);
+        steps.at(-1).order = 10;
+      }
+      const before = JSON.stringify(input), s = materializeCanonicalSession(input);
+      const validation = validateCanonicalSession(s);
+      assert.equal(validation.valid, true, JSON.stringify(validation));
+      assert.equal(JSON.stringify(input), before);
+      const actualWork = repeat ? s.steps[1].children.slice(0, 8) : s.steps.slice(1, 9);
+      assert.deepEqual(actualWork.map(step => step.target), work.map(step => step.target));
+      assert.equal(new Set(actualWork.map(step => JSON.stringify(step.target))).size, 8);
+      const done = prose(s.success_criteria);
+      assert.ok(done.length <= 240, `new default success is ${done.length} chars: ${done}`);
+      assert.match(done, /each.*(?:own|respective|prescribed).*target/i);
+      assert.doesNotMatch(done, /\bRPE\s*\d|\bpace\s*\d|\d+\s*s\/km|uniform|same target/i,
+        'mixed WORK must refer to segment targets without inventing a session-wide pace or effort');
+      if (repeat) assert.match(done, /24\s+work repetitions/i, 'retain repeat count across all WORK leaves');
+      else assert.match(done, /work segment/i);
+      checkSafety(s); checkBound(s);
+    });
+  }
+  check('eight strength exercises use concise prescribed sets/reps and controlled technique', () => {
+    const main = ['Goblet squat', 'Romanian deadlift', 'Split squat', 'Standing calf raise',
+      'Push-up', 'One-arm dumbbell row', 'Lat pulldown', 'Standing dumbbell overhead press']
+      .map((name, i) => ({ name, sets: 2 + i % 3, reps: String(5 + i), rest: '90 sec', rpe: 6 + i % 3 }));
+    const s = fresh('strength_full_body', { adaptive: false, source: { main } });
+    const validation = validateCanonicalSession(s);
+    assert.equal(validation.valid, true, JSON.stringify(validation));
+    assert.equal(s.steps.filter(step => step.type === 'strength_exercise' && step.step_role === 'WORK').length, 8);
+    const done = prose(s.success_criteria);
+    assert.ok(done.length <= 240, `new strength success is ${done.length} chars: ${done}`);
+    assert.match(done, /each exercise.*prescribed sets.*(?:reps|repetitions)/i);
+    assert.match(done, /controlled technique/i);
+    assert.doesNotMatch(done, /\bRPE\s*\d/i);
+    checkSafety(s); checkBound(s);
+  });
+  for (const family of ['hyrox_station_skill', 'hyrox_full_simulation']) {
+    check(family + ' eight stations use concise sequence/technique and per-segment targets', () => {
+      const s = fresh(family, { adaptive: false, source: {
+        runSequenceMeters: Array(8).fill(1000),
+        stationSequence: Array.from({ length: 8 }, (_, i) => ({ id: 'synthetic-station-' + i,
+          repetitions: 10 + i * 5 })),
+      } });
+      const validation = validateCanonicalSession(s);
+      assert.equal(validation.valid, true, JSON.stringify(validation));
+      assert.equal(s.steps.filter(step => step.type === 'station' && step.step_role === 'WORK').length, 8);
+      const done = prose(s.success_criteria);
+      assert.ok(done.length <= 240, `new HYROX success is ${done.length} chars: ${done}`);
+      assert.match(done, /station/i);
+      if (family === 'hyrox_full_simulation') assert.match(done, /run\/station sequence/i);
+      assert.match(done, /controlled technique/i);
+      assert.match(done, /each.*(?:own|respective|prescribed).*target/i);
+      assert.doesNotMatch(done, /\bRPE\s*\d|\bpace\s*\d|\d+\s*s\/km/i);
+      checkSafety(s); checkBound(s);
+    });
+  }
+  check('long supplied family strings and objects are preserved without a default length cap', () => {
+    const source = {
+      success_criteria: ['Keep each prescribed station instruction. '.repeat(10).trim(),
+        { code: 'CUSTOM_STATION', instruction: 'Follow the supplied technique cue. '.repeat(10) }],
+      adjustment_criteria: ['Reduce the station load when technique fades. '.repeat(10).trim()],
+      stop_criteria: [{ instruction: 'Stop when station control is lost. '.repeat(10) }],
+    };
+    const before = JSON.stringify(source);
+    const s = fresh('hyrox_station_skill', { adaptive: false, source });
+    assert.equal(validateCanonicalSession(s).valid, true);
+    assert.equal(JSON.stringify(source), before);
+    assert.ok(prose(source.success_criteria).length > 240);
+    assert.deepEqual(s.success_criteria, source.success_criteria);
+    assert.deepEqual(s.adjustment_criteria, [...source.adjustment_criteria, RECOVERY]);
+    assert.deepEqual(s.stop_criteria, [STOP, ...source.stop_criteria]);
+  });
   console.log(`Gap2 criteria: ${checks - failures}/${checks} passed; ${failures} failed`);
   if (failures) process.exitCode = 1;
 }
