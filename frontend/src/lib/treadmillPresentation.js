@@ -63,12 +63,17 @@ function canonicalSpeed(range, units) {
   return speedLabel(first, second, true, units)
 }
 
+// Explicit criteria display: use original seconds, never a rounded clock pace.
+export function treadmillCriteriaPace(minimum, maximum, units, bound = '') {
+  return speedLabel(minimum, maximum, true, units, bound)
+}
+
 function legacySpeed(item, units) {
   const seconds = item.targetPaceSecondsPerMile ?? item.paceSecondsPerMile ?? item.pace_seconds_per_mile
   return speedLabel(seconds, seconds, false, units)
 }
 
-export function treadmillTarget(target, units, showGuide = false) {
+export function treadmillTarget(target, units, showGuide = false, displayUnits = false) {
   if (!target || typeof target !== 'object') return ''
   const { pace_range_s_per_km: pace, stop_ceiling: ceiling,
     reference_pace_range_s_per_km: reference, cadence_range_spm: cadence, ...other } = target
@@ -77,10 +82,12 @@ export function treadmillTarget(target, units, showGuide = false) {
   const guide = showGuide && canonicalSpeed(reference, units)
   const limits = Object.entries(ceiling || {}).map(([key, value]) => {
     const limit = key.endsWith('pace_s_per_km') && speedLabel(value, value, true, units, 'upper')
-    return limit || canonicalTargetValue({ [key]: value })
+    if (limit) return limit // Preserve the established speed-ceiling convention.
+    return displayUnits ? canonicalTargetValue({ stop_ceiling: { [key]: value } }, units).replace(/^Stop ceiling: /, '')
+      : canonicalTargetValue({ [key]: value })
   }).filter(Boolean)
   return [
-    canonicalTargetValue(other),
+    canonicalTargetValue(other, displayUnits ? units : undefined),
     canonicalTargetValue({ 'Cadence (steps/min)': cadence, 'Reference only (sec/km)': showGuide ? null : reference }),
     speed || canonicalTargetValue({ pace_range_s_per_km: pace }),
     guide && `Reference speed (guide only): ${guide}`,
@@ -88,8 +95,8 @@ export function treadmillTarget(target, units, showGuide = false) {
   ].filter(Boolean).join(' · ')
 }
 
-export function treadmillStepTarget(step, units) {
-  return treadmillTarget(step.target, units, Boolean(paceUnitsForStep(step, units)))
+export function treadmillStepTarget(step, units, { displayUnits = false } = {}) {
+  return treadmillTarget(step.target, units, Boolean(paceUnitsForStep(step, units)), displayUnits)
 }
 
 function entries(value) {

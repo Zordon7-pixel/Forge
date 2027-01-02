@@ -50,6 +50,17 @@ function run() {
   let failures = 0, checks = 0;
   const check = (name, fn) => { checks++; try { fn(); console.log('PASS', name); }
     catch (e) { failures++; console.error('FAIL', name, e.stack); } };
+  check('fresh criteria persist typed targets, never preformatted unit text', () => {
+    const target = { duration_s: 95, distance_m: 5000,
+      pace_range_s_per_km: { minimum: 270, maximum: 285 }, stop_ceiling: { maximum_duration_s: 95 } };
+    const s = fresh('steady_run', { target });
+    const criterion = s.success_criteria[0];
+    assert.equal(criterion.code, 'PRESCRIBED_WORK_TARGET');
+    assert.deepEqual(criterion.target, target);
+    assert.equal(typeof criterion.text, 'string');
+    assert.doesNotMatch(criterion.text, /\d|s\/km|\bkg\b|\bmph\b/);
+    assert.equal(canonicalWorkoutHash(s), s.content_hash);
+  });
   for (const family of ['easy_run', 'recovery_run', 'long_aerobic', 'steady_run', 'threshold_run',
     'race_rhythm_run', 'interval_run']) {
     check(family + ' deterministic/no mutation/valid hash', () => {
@@ -68,7 +79,7 @@ function run() {
       const target = { duration_s: 1200, rpe_range: { minimum: 3, maximum: 4 },
         reference_pace_range_s_per_km: { minimum: 241, maximum: 259 } };
       const s = fresh(family, { target }), done = prose(s.success_criteria);
-      assert.match(done, /(?:20\s*(?:min|minutes)|1200\s*s)/i, 'Done must identify actual WORK duration');
+      assert.equal(s.success_criteria[0].target.duration_s, 1200, 'Done binds actual WORK duration without formatting it');
       assert.match(done, /(?:RPE|effort).*4/i, 'Done must identify actual effort ceiling');
       assert.doesNotMatch(done, /241|259|4:01|4:19|99|2:00/);
       assert.match(prose(s.adjustment_criteria), /slow|walk/i);

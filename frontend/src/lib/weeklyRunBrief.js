@@ -322,10 +322,22 @@ export function canonicalTargetValue(target = {}, units) {
   if (!target || typeof target !== 'object') return ''
   if (units === 'metric' || units === 'imperial') {
     // Put effort before the guide regardless of serialized key order.
-    const { pace_range_s_per_km, reference_pace_range_s_per_km, ...other } = target
+    const { pace_range_s_per_km, reference_pace_range_s_per_km, distance_m, load_kg, stop_ceiling, ...other } = target
     const pace = paceRange(pace_range_s_per_km, units)
     const guide = paceRange(reference_pace_range_s_per_km, units)
-    return [canonicalTargetValue(other), pace && `Pace: ${pace}`, guide && `Reference pace (guide only): ${guide}`]
+    const number = value => String(Number(value.toFixed(2)))
+    const limits = Object.entries(stop_ceiling || {}).map(([key, value]) => {
+      const bound = key.startsWith('minimum_') ? 'Minimum' : 'Maximum'
+      const field = key.replace(/^(minimum|maximum)_/, '')
+      const limit = field === 'pace_s_per_km' ? canonicalTargetValue({ pace_range_s_per_km: { minimum: value, maximum: value } }, units)
+        : canonicalTargetValue({ [field]: value }, units)
+      return `${bound} ${limit}`
+    })
+    return [canonicalTargetValue(other),
+      Number.isFinite(distance_m) && `${number(distance_m / (units === 'metric' ? 1000 : 1609.344))} ${units === 'metric' ? 'km' : 'mi'}`,
+      Number.isFinite(load_kg) && `${number(load_kg * (units === 'metric' ? 1 : 1 / 0.45359237))} ${units === 'metric' ? 'kg' : 'lb'}`,
+      pace && `Pace: ${pace}`, guide && `Reference pace (guide only): ${guide}`,
+      limits.length && `Stop ceiling: ${limits.join(', ')}`]
       .filter(Boolean).join(' · ')
   }
   return Object.entries(target).map(([key, value]) => {

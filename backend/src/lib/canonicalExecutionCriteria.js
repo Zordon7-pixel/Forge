@@ -23,32 +23,6 @@ function workLeaves(steps = [], multiplier = 1, repeated = false) {
   });
 }
 
-function targetText(target = {}) {
-  const parts = [];
-  if (Number.isFinite(target.duration_s)) parts.push(target.duration_s % 60 === 0
-    ? `${target.duration_s / 60} min` : `${target.duration_s} s`);
-  if (Number.isFinite(target.distance_m)) parts.push(`${target.distance_m} m`);
-  for (const [key, label] of [['sets', 'sets'], ['repetitions', 'repetitions'],
-    ['load_kg', 'kg'], ['rir', 'repetitions in reserve']]) {
-    if (Number.isFinite(target[key])) parts.push(`${target[key]} ${label}`);
-  }
-  for (const [key, label, unit] of [
-    ['pace_range_s_per_km', 'pace', ' s/km'],
-    ['rpe_range', 'RPE', ''],
-    ['heart_rate_range_bpm', 'heart rate', ' bpm'],
-    ['cadence_range_spm', 'cadence', ' spm'],
-  ]) {
-    const range = target[key];
-    if (range) parts.push(`${label} ${range.minimum}–${range.maximum}${unit}`);
-  }
-  // Reference pace is intentionally absent: it cannot prescribe execution.
-  const ceilingUnits = { heart_rate_bpm: 'bpm', rpe: 'RPE', duration_s: 's', pace_s_per_km: 's/km' };
-  for (const [key, value] of Object.entries(target.stop_ceiling || {})) {
-    parts.push(`ceiling ${value} ${ceilingUnits[key.replace(/^maximum_/, '')] || key}`);
-  }
-  return parts.join(', ') || 'its prescribed target';
-}
-
 function meaningful(values) {
   return Array.isArray(values) ? values.filter(value => !GENERIC.has(value)
     && value !== STOP && value !== RECOVERY).map(value => structuredClone(value)) : [];
@@ -68,28 +42,25 @@ function buildExecutionCriteria(session, source = {}) {
   const familyCriteria = strength || hyrox;
   // Keep the short success block focused on per-segment authority. The graph
   // retains every prescribed target; only a single WORK leaf needs its dose here.
-  const dose = work.length === 1 ? work.map(({ step, count: n }) =>
-    `${n > 1 ? `${n} × ` : ''}${targetText(step.target)}`).join('') : '';
-  const detail = dose ? `: ${dose}` : '';
   let success;
   let adjust;
   let stop = [];
   if (strength) {
-    success = [`Complete each exercise's prescribed sets and repetitions with controlled technique${detail}.`];
+    success = [`Complete each exercise's prescribed sets and repetitions with controlled technique.`];
     adjust = 'Reduce load or sets if technique fades.';
     stop = ['Stop if technique cannot be controlled.'];
   } else if (hyrox) {
     success = session.partial_race_order_cluster ? [{ code: 'PAIRS_COMPLETED_IN_ORDER',
       station_ids: [...session.partial_race_order_cluster.station_ids], stop_criteria_breach: false }]
-      : [`Complete the prescribed ${running.length ? 'run/station sequence' : 'station work'} with controlled technique, each at its own prescribed target${detail}.`];
+      : [`Complete the prescribed ${running.length ? 'run/station sequence' : 'station work'} with controlled technique, each at its own prescribed target.`];
     adjust = family === 'hyrox_partial_simulation'
       ? 'Reduce station volume within the contribution gate if control fades.'
       : 'Reduce station load or volume if control fades.';
     stop = ['Stop if station control is lost.'];
   } else if (running.length) {
     success = [repetitions
-      ? `Complete ${count} work repetitions, each at its own prescribed target${detail}.`
-      : work.length > 1 ? 'Finish each work segment at its own prescribed target.' : `Finish ${dose}.`];
+      ? `Complete ${count} work repetitions, each at its own prescribed target.`
+      : work.length > 1 ? 'Finish each work segment at its own prescribed target.' : 'Finish the prescribed work.'];
     adjust = EASY.has(family) ? 'Slow or walk if effort rises above target.'
       : repetitions ? family === 'interval_run'
         ? 'Extend recovery or cut remaining repetitions if targets slip.'
@@ -108,6 +79,10 @@ function buildExecutionCriteria(session, source = {}) {
   const suppliedSuccess = familyCriteria ? meaningful(source.success_criteria) : [];
   const suppliedAdjust = familyCriteria ? meaningful(source.adjustment_criteria) : [];
   const suppliedStop = familyCriteria ? meaningful(source.stop_criteria) : [];
+  if (!suppliedSuccess.length && work.length === 1 && !session.partial_race_order_cluster) {
+    const { reference_pace_range_s_per_km, ...target } = work[0].step.target || {};
+    success = [{ code: 'PRESCRIBED_WORK_TARGET', text: success[0], target: structuredClone(target) }];
+  }
   const criteria = {
     success_criteria: suppliedSuccess.length ? suppliedSuccess : success,
     adjustment_criteria: [...(suppliedAdjust.length ? suppliedAdjust : [adjust]), RECOVERY],

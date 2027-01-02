@@ -190,7 +190,9 @@ async function main() {
   }
   // Old reviewed pin: b466c511d822c76d012b47ab9c5eadc5a6da521ce8b83d893588217196b3a17f.
   // New criteria necessarily change canonical content hashes and derived identity bindings.
-  assert.equal(result.selected_candidate.candidate_hash, 'c9a9caf6a4b3d153c7ef5c030521bfc49f2073816b4db6778a323c1b7dd07923',
+  // MED-1 typed criteria replace the fresh raw-text pin c9a9caf6a4b3d153c7ef5c030521bfc49f2073816b4db6778a323c1b7dd07923.
+  // Exact 21/42-day replay differs only in criteria and propagated identity bindings.
+  assert.equal(result.selected_candidate.candidate_hash, '7ed395654942bfe295129673c2eac157e8c17311efdea311fa485af73b5c849a',
     'new calendar matches the expected criteria-aware canonical identity');
   console.log('final-window source hash, primary IDs, purpose and decision binding all reject before rebind');
 

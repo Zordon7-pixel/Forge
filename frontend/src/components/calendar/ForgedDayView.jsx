@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { PlannedRunWatch, RunPresentationToggle, useRunPresentation } from '../RunPresentation'
 import { treadmillDistance, treadmillStepTarget, treadmillText } from '../../lib/treadmillPresentation'
+import { criteriaDisplay } from '../../lib/criteriaDisplay'
 import WatchWorkoutSendButton from '../WatchWorkoutSendButton'
 import AiGuidanceNote from '../AiGuidanceNote'
 import WatchWorkoutService from '../../services/WatchWorkoutService'
@@ -370,7 +371,7 @@ function CanonicalSessionTruth({ canonical, session = null, px, units, treadmill
           <div key={label} style={{ marginTop: 8 }}>
             <strong>{label}</strong>
             {values.length > 0
-              ? <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{values.map((item, index) => <li key={index}>{customerValue(item)}</li>)}</ul>
+              ? <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{values.map((item, index) => <li key={index}>{criteriaDisplay(item, units, treadmill, customerValue)}</li>)}</ul>
               : <p style={{ margin: '4px 0 0' }}>No saved criteria.</p>}
           </div>
         ))}
