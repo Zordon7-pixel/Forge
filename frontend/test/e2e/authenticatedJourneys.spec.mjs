@@ -4227,6 +4227,58 @@ test('J01 late profile response cannot onboard the replacement account', async (
   expect(api.requests.filter(r => r.pathname.endsWith('/apply'))).toEqual([])
 })
 
+for (const { label, pain, unavailable, hold, warn, healthy } of [
+  { label: 'no injury', healthy: true },
+  { label: 'pain 1', pain: 1, warn: true },
+  { label: 'pain 7', pain: 7, warn: true },
+  { label: 'pain 8', pain: 8 },
+  { label: 'pain 10', pain: 10 },
+  { label: 'unknown injury data', unavailable: true },
+  { label: 'INJURY_HOLD despite mild local pain', pain: 1, hold: true },
+]) {
+  test('J03 Dashboard workout and travel with ' + label, async ({ page }) => {
+    await page.context().grantPermissions(['geolocation'])
+    await page.context().setGeolocation({ latitude: 41.8781, longitude: -87.6298 })
+    const checkin = { checkin_date: today, life_flags: ['traveling'] }
+    if (hold) checkin.restriction = { code: 'INJURY_HOLD', blocked: true, message: 'Safety hold from check-in.' }
+    const plan = executionWith()
+    // Keep an executable prescription even when a newer injury read vetoes it.
+    if (pain === 7) plan.execution.restriction = {
+      code: 'ACTIVE_INJURY', blocked: false, message: 'Review your open injury report before training.',
+    }
+    const api = await installAuthenticatedApi(page, { responses: [
+      ['GET /api/plans/today', plan],
+      ['GET /api/checkin/today', checkin],
+      ['GET /api/injury/active', {
+        injuries: pain ? [{ id: 'synthetic', pain_level: pain, cleared: 0 }] : [],
+        safetyUnavailable: Boolean(unavailable),
+      }],
+      ['GET /api/recovery/readiness', { available: true, score: 95, band: 'GREEN', verdict: 'READY', drivers: [] }],
+      ['POST /api/travel-context', { status: 'away', confidence: 'high', distanceBand: 'over_150_miles' }],
+    ] })
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'Recent Activity', exact: true })).toBeVisible()
+    const notice = page.getByRole('alert').filter({ hasText: 'Review injury reports' })
+    if (healthy) {
+      await expect(notice).toHaveCount(0)
+    } else {
+      await expect(notice).toContainText(warn ? 'Active injury' : 'Workout on hold')
+      await expect(notice).toContainText(warn ? /review your .*injury/i : hold ? checkin.restriction.message : /safety hold/i)
+    }
+    const workout = page.getByRole('heading', { name: plannedRun.title, exact: true })
+    const route = page.getByRole('button', { name: /^Run near me\. Map today's exact scheduled run/i })
+    if (healthy || warn) {
+      await Promise.all([expect.soft(workout).toBeVisible(), expect.soft(route).toBeVisible()])
+      if (warn) await expect(notice).toBeVisible()
+    } else {
+      await expect(workout).toHaveCount(0)
+      await expect(page.locator('[data-signature-coachs-log]')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: /^Run near me/i })).toHaveCount(0)
+      expect(api.requestsFor('POST', '/api/travel-context')).toHaveLength(0)
+    }
+  })
+}
+
 for (const path of ['/', '/plan']) for (const outage of [false, true]) {
   test('J03 ' + path + ' holds stale workout details with ' + (outage ? 'unavailable injury data' : 'neck 9 and readiness 95'), async ({ page }) => {
     const injury = { id: 'open-neck', body_part: 'neck', pain_level: 9, cleared: 0, date: today }

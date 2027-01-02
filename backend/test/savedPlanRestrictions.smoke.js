@@ -13,12 +13,14 @@ function replace(name, exports) {
 replace('../src/db', fixture.exports);
 replace('../src/lib/exerciseImageRequests', { requestImagesForWorkoutItems: async () => {} });
 let inferences = 0;
+let weeklyInsight = 'Synthetic weekly coaching';
+let duringInference = () => {};
 replace('../src/services/ai', {
   async generateRunBrief() { return {}; },
   async generateWeeklyInsight() {
     inferences++;
-    db.exec("UPDATE injury_logs SET cleared=0 WHERE id='report'");
-    return 'Stale training recommendation';
+    duringInference();
+    return weeklyInsight;
   },
 });
 const plans = require('../src/routes/plans')._test;
@@ -79,6 +81,18 @@ test('Saved plan restrictions, replay, outage and recovery', async t => {
   }
   const endpoints = (code, label) => checkRestrictionEndpoints(t.test.bind(t), request, lift, code, label);
   await endpoints(null);
+  const weekly = async () => {
+    const response = await call('recap', '/weekly');
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body.is_pro, true);
+    return response.body;
+  };
+  const normal = await weekly();
+  assert.equal(normal.insight, weeklyInsight);
+  weeklyInsight = null;
+  const fallback = await weekly();
+  assert.match(fallback.insight, /No runs logged/);
+  weeklyInsight = normal.insight;
   await fixture.exports.withPlanningInputMutation(owner, tx => tx.run(
     "INSERT INTO injury_logs(id,user_id,date,body_part,pain_level,cleared) VALUES ('report',?,?,'neck',9,0)", [owner, today]));
   assert.equal((await call('checkin', '/today')).body.restriction.blocked, true);
@@ -120,12 +134,34 @@ test('Saved plan restrictions, replay, outage and recovery', async t => {
     const execution = ui.normalizeExecution((await call('plans', '/today')).body);
     assert.equal(execution.hasPlan, true);
     assert.deepEqual(execution.restriction, checkinData.restriction);
-    const travel = deriveTravelTrainingChoices({ execution, checkinData,
-      readiness: { available: true, score: 95 }, travelContext: { status: 'away' } });
-    assert.deepEqual(travel.choices, []);
-    const recap = await call('recap', '/weekly');
-    assert.equal(recap.body.insight, checkinData.restriction.message);
-    assert.equal(inferences, 0);
+    await t.test('travel choices pain=' + level, () => {
+      const context = { readiness: { available: true, score: 95 }, travelContext: { status: 'away' } };
+      const travel = deriveTravelTrainingChoices({ ...context, execution, checkinData });
+      const unrestricted = deriveTravelTrainingChoices({ ...context,
+        execution: { ...execution, restriction: null }, checkinData: { ...checkinData, restriction: null } });
+      assert.deepEqual(travel.choices, blocked ? [] : unrestricted.choices);
+    });
+    const before = inferences;
+    const recap = await weekly();
+    await t.test('weekly insight and inference count pain=' + level, () => {
+      assert.deepEqual([recap.insight, inferences - before], blocked
+        ? [checkinData.restriction.message, 0] : [normal.insight, 1]);
+    });
+    if (!blocked) {
+      await t.test('weekly warning stays available pain=' + level, () => {
+        assert.deepEqual(recap.restriction, checkinData.restriction);
+      });
+      if (level === 1 || level === 7) {
+        await t.test('weekly fallback with no model output pain=' + level, async () => {
+          weeklyInsight = null;
+          try {
+            const result = await weekly();
+            assert.equal(result.insight, fallback.insight);
+            assert.deepEqual(result.restriction, checkinData.restriction);
+          } finally { weeklyInsight = normal.insight; }
+        });
+      }
+    }
     if (blocked) {
       assert.equal(workoutStartDecision({ execution }).allowed, false);
       assert.equal(ui.hasExecutableSession(execution), false);
@@ -134,6 +170,15 @@ test('Saved plan restrictions, replay, outage and recovery', async t => {
       await verifyHold(level === null ? 503 : 409);
     }
   }
+  await t.test('a warning that becomes a hold during inference vetoes the late insight', async () => {
+    db.exec("UPDATE injury_logs SET pain_level=7 WHERE id='report'");
+    duringInference = () => db.exec("UPDATE injury_logs SET pain_level=9 WHERE id='report'");
+    const before = inferences;
+    const result = await weekly();
+    assert.equal(inferences - before, 1);
+    assert.match(result.insight, /safety hold/i);
+    assert.doesNotMatch(result.insight, /Synthetic weekly coaching/);
+  });
   const conflict = heldAdjustment({ hold: 'Active injury' }, { available: true, readinessScore: 95 });
   assert.equal(conflict.policy_conflict.review_required, true);
   assert.equal(conflict.readiness_score, null);
@@ -156,8 +201,10 @@ test('Saved plan restrictions, replay, outage and recovery', async t => {
   assert.equal((await start()).body.allowed, true);
   assert.equal((await call('checkin', '/today')).body.restriction, undefined);
   // A fresh injury during inference must also veto a late recommendation.
+  duringInference = () => db.exec("UPDATE injury_logs SET cleared=0 WHERE id='report'");
+  const beforeLate = inferences;
   const late = await call('recap', '/weekly');
-  assert.equal(inferences, 1);
+  assert.equal(inferences - beforeLate, 1);
   assert.match(late.body.insight, /safety hold/i);
   db.exec("UPDATE injury_logs SET cleared=1 WHERE id='report'");
   assert.deepEqual(snapshot(), baseline);

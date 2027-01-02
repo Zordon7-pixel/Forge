@@ -82,3 +82,156 @@ for (const stalePath of ['/auth/me', '/consent/accept']) {
       'the mounted gate must check B’s own waiver')
   })
 }
+
+// Allow a brief cross-tab token replacement, but bound the logged-out spinner.
+// Use elapsed virtual time so the test needn't know the exact timer duration.
+const graceMs = 100
+const logoutBoundMs = 10_000
+
+async function mountSessionGate(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  window.setTimeout = globalThis.setTimeout
+  window.clearTimeout = globalThis.clearTimeout
+  session.setToken('account-a')
+  const redirects = []
+  const redirect = path => { redirects.push(path) }
+  window.location = { pathname: '/plan', assign: redirect, replace: redirect, set href(path) { redirect(path) } }
+  const requests = []
+  const adapter = api.defaults.adapter
+  api.defaults.adapter = async config => {
+    const response = Promise.withResolvers()
+    requests.push({ path: config.url, auth: config.headers.Authorization, respond: response.resolve })
+    return { config, status: 200, data: { user: { waiver_current: await response.promise } } }
+  }
+
+  // WaiverGate renders a host div around a cleared page. Observe its actual
+  // visibility, not just whether the child function was called while hidden.
+  const doc = new EventTarget()
+  doc.createElement = tag => ({ nodeName: tag.toUpperCase(), nodeType: 1, ownerDocument: doc, style: {} })
+  const container = {
+    nodeType: 11, ownerDocument: doc, addEventListener() {},
+    appendChild(node) { this.child = node },
+    removeChild(node) { if (this.child === node) this.child = null },
+  }
+  let mounts = 0, unmounts = 0, loading = false, consent = false
+  function Page() {
+    React.useLayoutEffect(() => { mounts++; return () => { unmounts++ } }, [])
+    return null
+  }
+  function PageFallback() {
+    React.useLayoutEffect(() => { loading = true; return () => { loading = false } }, [])
+    return null
+  }
+  function ConsentWaiver() {
+    React.useLayoutEffect(() => { consent = true; return () => { consent = false } }, [])
+    return null
+  }
+  const scope = {
+    ...React, React, ...session, api, acceptWaiver, PageFallback, ConsentWaiver,
+    Navigate: ({ to }) => { redirect(to); return null }, useNavigate: () => redirect,
+  }
+  const WaiverGate = new Function(...Object.keys(scope), outputText + '\nreturn WaiverGate')(...Object.values(scope))
+  const root = createRoot(container)
+  t.after(async () => {
+    await act(async () => root.unmount())
+    api.defaults.adapter = adapter
+    delete window.location
+    delete window.setTimeout
+    delete window.clearTimeout
+  })
+  await act(async () => root.render(React.createElement(WaiverGate, null, React.createElement(Page))))
+  return {
+    redirects,
+    state: () => ({
+      visible: Boolean(container.child && container.child.style.display !== 'none'),
+      loading, consent, mounts, unmounts,
+    }),
+    async change(token) {
+      await act(async () => {
+        const oldValue = session.getToken()
+        if (token === null) localStorage.removeItem('forge_token')
+        else localStorage.setItem('forge_token', token)
+        window.dispatchEvent(Object.assign(new Event('storage'), {
+          key: 'forge_token', oldValue, newValue: token, storageArea: localStorage,
+        }))
+      })
+    },
+    async resolve(index, token, current = true) {
+      assert.equal(requests[index]?.path, '/auth/me')
+      assert.equal(requests[index].auth, 'Bearer ' + token)
+      await act(async () => requests[index].respond(current))
+    },
+    async tick(ms) { await act(async () => t.mock.timers.tick(ms)) },
+  }
+}
+
+const cleared = { visible: true, loading: false, consent: false, mounts: 1, unmounts: 0 }
+const hidden = { ...cleared, visible: false, loading: true }
+
+for (const initiallyCleared of [true, false]) {
+  test('WaiverGate redirects persistent cross-tab logout from ' + (initiallyCleared ? 'mounted page' : 'pending waiver'), async t => {
+    const gate = await mountSessionGate(t)
+    if (initiallyCleared) {
+      await gate.resolve(0, 'account-a')
+      assert.deepEqual(gate.state(), cleared)
+    }
+    await gate.change(null)
+    if (!initiallyCleared) await gate.resolve(0, 'account-a')
+    await gate.tick(graceMs)
+    assert.deepEqual(gate.state(), { ...hidden, mounts: Number(initiallyCleared) })
+    assert.deepEqual(gate.redirects, [])
+    await gate.tick(logoutBoundMs - graceMs)
+    assert.deepEqual(gate.redirects, ['/login'], 'absent token must leave the loading screen within 10 seconds')
+    assert.equal(gate.state().visible, false)
+  })
+}
+
+test('WaiverGate preserves a mounted page across transient token loss', async t => {
+  const gate = await mountSessionGate(t)
+  await gate.resolve(0, 'account-a')
+  assert.deepEqual(gate.state(), cleared)
+  await gate.change(null)
+  await gate.tick(graceMs)
+  assert.deepEqual(gate.state(), hidden)
+  await gate.change('account-a')
+  assert.deepEqual(gate.state(), hidden)
+  await gate.resolve(1, 'account-a')
+  assert.deepEqual(gate.state(), cleared)
+  await gate.tick(logoutBoundMs)
+  assert.deepEqual(gate.state(), cleared)
+  assert.deepEqual(gate.redirects, [])
+})
+
+test('WaiverGate ignores a stale check even when the same token returns twice', async t => {
+  const gate = await mountSessionGate(t)
+  await gate.resolve(0, 'account-a')
+  await gate.change(null)
+  await gate.change('account-a')
+  await gate.change(null)
+  await gate.change('account-a')
+  await gate.resolve(1, 'account-a')
+  await gate.tick(logoutBoundMs)
+  assert.deepEqual(gate.redirects, [])
+  assert.deepEqual(gate.state(), hidden, 'the previous generation cannot reveal the page')
+  await gate.resolve(2, 'account-a')
+  assert.deepEqual(gate.state(), cleared)
+  assert.deepEqual(gate.redirects, [])
+})
+
+test('WaiverGate keeps a mounted page hidden until the replacement account passes its own check', async t => {
+  const gate = await mountSessionGate(t)
+  await gate.resolve(0, 'account-a')
+  await gate.change(null)
+  await gate.tick(graceMs)
+  await gate.change('account-b')
+  await gate.tick(logoutBoundMs)
+  assert.deepEqual(gate.redirects, [])
+  assert.deepEqual(gate.state(), hidden)
+  await gate.resolve(1, 'account-b', false)
+  assert.deepEqual(gate.state(), { visible: false, loading: false, consent: true, mounts: 1, unmounts: 1 })
+  await gate.change('account-c')
+  assert.equal(gate.state().visible, false)
+  await gate.resolve(2, 'account-c')
+  assert.deepEqual(gate.state(), { ...cleared, mounts: 2, unmounts: 1 })
+  assert.deepEqual(gate.redirects, [])
+})

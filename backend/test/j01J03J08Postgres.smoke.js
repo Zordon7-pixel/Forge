@@ -533,10 +533,11 @@ async function inspectRestriction(owner, ids, activityId, report, start) {
     'check-in has no active injury indicator or hold explanation');
   });
   await check(label + ' travel alternatives respect the open injury', () => {
-    const travel = ui.deriveTravelTrainingChoices({ execution, checkinData, readiness,
-      activeInjury: active, travelContext: { status: 'away' }, hasRunRecordedToday: false });
-    assert.deepEqual(travel.choices.filter(choice => level === 9
-      ? /run|strength/.test(choice.kind) : /recovery_run|bodyweight_strength/.test(choice.kind)), []);
+    const context = { readiness, travelContext: { status: 'away' }, hasRunRecordedToday: false };
+    const travel = ui.deriveTravelTrainingChoices({ ...context, execution, checkinData, activeInjury: active });
+    const unrestricted = ui.deriveTravelTrainingChoices({ ...context,
+      execution: { ...execution, restriction: null }, checkinData: { ...checkinData, restriction: null } });
+    assert.deepEqual(travel.choices, level === 9 ? [] : unrestricted.choices);
   });
   for (const [url, body] of [['/ai/lift-plan', liftInput], ['/ai/workout-recommendation', undefined],
     ['/ai/workout', { bodyPart: 'shoulders', exercise: 'Dumbbell shoulder press' }]]) {
@@ -559,10 +560,19 @@ async function inspectRestriction(owner, ids, activityId, report, start) {
     assert.equal(adjustment.health_signals.readinessScore, 95);
     assert.equal(adjustment.adjusted_intensity, 'light');
   });
-  await check(label + ' weekly recap does not prescribe work contrary to the hold', async () => {
+  await check(label + ' weekly recap distinguishes a warning from a hold', async () => {
+    modelCalls.length = 0;
     const recap = await api(owner, '/recap/weekly');
     assert.equal(recap.totalRuns, 0);
-    assert.doesNotMatch(recap.insight || '', /start with .*run|prioritize .*run|keep stacking|keep .*runs easy/i);
+    if (level === 9) {
+      assert.deepEqual(modelCalls, []);
+      assert.equal(recap.insight, checkinData.restriction.message);
+      assert.doesNotMatch(recap.insight || '', /start with .*run|prioritize .*run|keep stacking|keep .*runs easy/i);
+    } else {
+      assert.deepEqual(modelCalls, ['generateWeeklyInsight']);
+      assert.match(recap.insight, /No runs logged.*start with .*run/i);
+      assert.deepEqual(recap.restriction, checkinData.restriction);
+    }
   });
   await check(label + ' private account archive agrees with retained report and plan', async () => {
     // The account archive is a historical record, not an executable workout download.

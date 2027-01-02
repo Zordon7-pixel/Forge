@@ -297,7 +297,7 @@ const checkinInjuredLift = deriveTravelTrainingChoices({
   readiness: green,
   activeInjury: null,
 })
-assert.equal(checkinInjuredLift.choices.some((choice) => choice.kind === 'bodyweight_strength'), false)
+assert.equal(checkinInjuredLift.choices.some((choice) => choice.kind === 'bodyweight_strength'), true, 'the injured life flag alone is advisory')
 const poorLift = deriveTravelTrainingChoices({
   execution: liftExecution,
   checkinData: { life_flags: ['traveling'] },
