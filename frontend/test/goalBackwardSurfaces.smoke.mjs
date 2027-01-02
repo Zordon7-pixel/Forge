@@ -309,6 +309,7 @@ check('weekly brief and calendar consume the exact accepted session instead of d
     steps: canonicalSession.steps,
     targetProvenance: canonicalSession.target_provenance,
     purposeReasonCodes: canonicalSession.purpose_reason_codes,
+    successCriteria: canonicalSession.success_criteria,
     adjustmentCriteria: canonicalSession.adjustment_criteria,
     stopCriteria: canonicalSession.stop_criteria,
     safetyScope: canonicalSession.safety_scope,
