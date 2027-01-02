@@ -188,8 +188,10 @@ async function main() {
       assert.equal(injected, 1, 'only final-window source is corrupted');
     } finally { solver.buildAdaptiveCoachingCandidate = originalSolver; }
   }
-  assert.equal(result.selected_candidate.candidate_hash, 'b466c511d822c76d012b47ab9c5eadc5a6da521ce8b83d893588217196b3a17f',
-    'valid calendar physiological/metadata identity is unchanged from reviewed integration');
+  // Old reviewed pin: b466c511d822c76d012b47ab9c5eadc5a6da521ce8b83d893588217196b3a17f.
+  // New criteria necessarily change canonical content hashes and derived identity bindings.
+  assert.equal(result.selected_candidate.candidate_hash, 'c9a9caf6a4b3d153c7ef5c030521bfc49f2073816b4db6778a323c1b7dd07923',
+    'new calendar matches the expected criteria-aware canonical identity');
   console.log('final-window source hash, primary IDs, purpose and decision binding all reject before rebind');
 
   const athlete = await f.armyFixture();
