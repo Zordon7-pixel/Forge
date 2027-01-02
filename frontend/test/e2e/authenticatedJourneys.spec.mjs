@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test'
 import { adaptivePreviewPublicFixture, adaptivePreviewNow } from '../fixtures/adaptivePreviewPublic.mjs'
 import canonicalWorkout from '../../../backend/src/lib/canonicalWorkout.js'
 import { watchRunPlan } from '../fixtures/watchRun.mjs'
+import { criteriaUnitSession } from '../fixtures/criteriaUnits.mjs'
 import {
   createQaToken,
   goalBackwardV24PlanFixture,
@@ -4435,6 +4436,79 @@ test('J08 F1 deleting A keeps only B’s queued run and never replays A or legac
   expect(sent).toEqual([['B run', 'Bearer ' + ownerB]])
   expect(await snapshot()).toEqual([])
 })
+
+// MED-1: display-only units, on both stock mobile projects. Stored prescriptions
+// stay canonical; assertions target criteria lists, not the neighboring targets.
+for (const units of ['imperial', 'metric']) for (const kind of ['fresh-run', 'saved-run', 'guide', 'fresh-strength', 'saved-strength']) {
+  for (const treadmill of kind.includes('strength') ? [false] : [false, true]) {
+    test(`Gap2 MED-1 criteria units ${units} ${treadmill ? 'treadmill' : 'outdoor'} ${kind}`, async ({ page }) => {
+      const errors = collectRuntimeErrors(page)
+      const strength = kind.includes('strength'), metric = units === 'metric'
+      const fixture = goalBackwardV24PlanFixture({ dateISO: today, day: todayDay,
+        featureMode: 'on', safetyAction: 'NORMAL', safetyScope: [], safetyReasonCodes: [],
+        workoutFamily: strength ? 'strength_upper' : kind === 'guide' ? 'easy_run' : 'steady_run' })
+      const session = criteriaUnitSession(fixture.surface_manifest.sessions[0], kind)
+      expect(canonicalWorkout.validateCanonicalSession(session).valid).toBe(true)
+      fixture.surface_manifest.sessions = [session]
+      fixture.plan.plan_data.weeks[0].days[0].sessions = [session]
+      if (strength) fixture.plan.plan_data.planMode = 'hybrid'
+      const before = JSON.stringify(fixture)
+      const state = await installAuthenticatedApi(page, { responses: [
+        ['GET /api/users/settings', { units }], ['GET /api/plans/my', fixture],
+        ['GET /api/plans/adaptation/current', { proposal: null }],
+      ] })
+      await page.goto('/plan')
+      await expect(page.getByRole('region', { name: 'Weekly Run Brief' })).toBeVisible()
+      await page.locator('.forged-mission-card').click()
+      if (treadmill) {
+        await page.getByRole('button', { name: 'Treadmill', exact: true }).click()
+        await expect(page.getByRole('button', { name: metric ? 'km/h' : 'mph', exact: true })).toHaveAttribute('aria-pressed', 'true')
+      }
+      const details = page.locator('summary').filter({ hasText: 'Workout details and export readiness' })
+      await expect(details.first()).toBeVisible()
+      const surfaces = [page.locator('.forged-day-brief'), details.last().locator('xpath=ancestor::section[1]')]
+      for (const surface of surfaces) {
+        const block = label => surface.getByText(label, { exact: true }).locator('..')
+        const done = block('Done when')
+        for (const label of ['Done when', 'Adjust when', 'Stop when']) {
+          const criteria = block(label)
+          await expect(criteria).toBeVisible()
+          expect(await criteria.evaluate(el => Boolean(el.closest('details')))).toBe(false)
+          await expect.soft(criteria).not.toContainText(/\bs\/km\b|\b5000\s*m\b|\b95\s*s\b/)
+        }
+        if (strength) {
+          if (!metric) await expect.soft(done).not.toContainText(/\b20 kg\b/)
+          if (kind === 'fresh-strength') await expect.soft(done).toContainText('controlled technique')
+          if (kind.startsWith('saved')) {
+            await expect.soft(done).toContainText(metric ? /20(?:\.0+)? kg/ : /44(?:\.1|\.09)? lb/)
+            await expect.soft(block('Adjust when')).toContainText('1 min 35 sec')
+            await expect.soft(block('Adjust when')).toContainText(metric ? /20(?:\.0+)? kg/ : /44(?:\.1|\.09)? lb/)
+          }
+        } else {
+          await expect.soft(done).toContainText(metric ? /5(?:\.0+)? km/ : /3\.11 mi/)
+          await expect.soft(done).toContainText('1 min 35 sec')
+          if (kind === 'guide') {
+            await expect.soft(done).toContainText(/RPE[: ]+3–4/)
+            await expect.soft(done).not.toContainText(/pace|speed|mph|km\/h|\/mi|\/km/i)
+          } else {
+            const pace = treadmill ? metric ? '12.7–13.3 km/h' : '7.9–8.2 mph' : metric ? '4:30–4:45/km' : '7:15–7:39/mi'
+            await expect.soft(done).toContainText(pace)
+            if (kind.startsWith('saved')) await expect.soft(block('Adjust when')).toContainText(pace)
+          }
+        }
+        if (kind.startsWith('saved')) {
+          await expect.soft(block('Stop when')).toContainText('1 min 35 sec')
+          await expect.soft(block('Stop when')).toContainText('5 RPE')
+        }
+      }
+      for (const node of await details.locator('..').all()) await expect(node).not.toHaveAttribute('open', '')
+      expect(JSON.stringify(fixture)).toBe(before)
+      expect(canonicalWorkout.canonicalWorkoutHash(session)).toBe(session.content_hash)
+      expect(state.requests.filter(r => r.method !== 'GET' && /^\/api\/(plans|users\/settings)/.test(r.pathname))).toEqual([])
+      assertCleanApiAndRuntime(state, errors)
+    })
+  }
+}
 
 // Gap2: run under BOTH unchanged stock projects (320 and 402), never open details.
 for (const family of ['easy_run', 'hyrox_station_skill', 'strength_upper']) {
