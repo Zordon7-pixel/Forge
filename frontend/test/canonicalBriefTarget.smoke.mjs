@@ -23,3 +23,25 @@ for (const stale of ['long_aerobic','threshold_run','interval_run','assessment',
 }
 assert.deepEqual(sessionIntensity({kind:'run',canonical:true,workoutFamily:'race_rhythm_run',type:'race_rhythm_run'}),{key:'quality',label:'Quality'})
 console.log('CANONICAL BRIEF TARGET OK: effort ranges render as useful text, not object coercion')
+
+// Gap2 saved criteria projection must preserve order, strings, nested objects and hash.
+const { default: gap2 } = await import('../../backend/test/canonicalExecutionCriteria.smoke.js')
+const { normalizeSession } = await import('../src/lib/planCalendar.js')
+const { buildWeeklyRunBrief } = await import('../src/lib/weeklyRunBrief.js')
+const saved = JSON.parse(gap2.LEGACY_SET_JSON).sessions[0]
+const savedBefore = JSON.stringify(saved)
+const normalized = normalizeSession(saved)
+for (const [raw, projected] of [['success_criteria', 'successCriteria'],
+  ['adjustment_criteria', 'adjustmentCriteria'], ['stop_criteria', 'stopCriteria']]) {
+  assert.deepEqual(normalized[projected], saved[raw])
+}
+const week = { surface: { status: 'accepted' }, days: [{ dateISO: saved.scheduled_local_date,
+  dayLabel: 'Sat', date: new Date('2027-01-02T12:00:00Z'), isRest: false, sessions: [normalized] }] }
+const brief = buildWeeklyRunBrief({ week, todayISO: saved.scheduled_local_date, units: 'metric' })
+assert.equal(brief.days[0].canonical.contentHash, saved.content_hash)
+assert.deepEqual(brief.days[0].canonical.adjustmentCriteria, saved.adjustment_criteria)
+assert.deepEqual(brief.days[0].canonical.stopCriteria, saved.stop_criteria)
+assert.equal(JSON.stringify(saved), savedBefore)
+assert.deepEqual(brief.days[0].canonical.successCriteria, saved.success_criteria,
+  'Gap2 weekly brief must project saved success strings and objects unchanged')
+console.log('PASS Gap2 saved brief criteria')

@@ -4435,3 +4435,76 @@ test('J08 F1 deleting A keeps only B’s queued run and never replays A or legac
   expect(sent).toEqual([['B run', 'Bearer ' + ownerB]])
   expect(await snapshot()).toEqual([])
 })
+
+// Gap2: run under BOTH unchanged stock projects (320 and 402), never open details.
+for (const family of ['easy_run', 'hyrox_station_skill', 'strength_upper']) {
+  test(`Gap2 saved ${family} Done/Adjust/Stop visible with collapsed details`, async ({ page }, testInfo) => {
+    expect([320, 402]).toContain(testInfo.project.use.viewport.width)
+    const { default: gap2 } = await import('../../../backend/test/canonicalExecutionCriteria.smoke.js')
+    const errors = collectRuntimeErrors(page)
+    const fixture = goalBackwardV24PlanFixture({ dateISO: today, day: todayDay,
+      featureMode: 'on', safetyAction: 'NORMAL', safetyScope: [], safetyReasonCodes: [], workoutFamily: family })
+    const base = fixture.surface_manifest.sessions[0]
+    const input = gap2.inputFor(family, { adaptive: false, source: family.startsWith('strength_') ? {
+      main: [{ name: 'Push-up', sets: 3, reps: '8', rest: '90 sec', rpe: 7 },
+        { name: 'One-arm dumbbell row', sets: 3, reps: '8', rest: '90 sec', rpe: 7 }],
+    } : {} })
+    input.decision.decision_id = base.decision_id
+    input.plan_id = base.plan_id
+    input.plan_revision = base.plan_revision
+    input.session_revision = base.session_revision
+    input.skeleton.session_id = base.session_id
+    input.skeleton.scheduled_local_date = today
+    const prescription = structuredClone(canonicalWorkout.materializeCanonicalSession(input))
+    // Construct an owned saved fixture from prescription input, without a stale hash.
+    delete prescription.canonical_workout_schema_version
+    delete prescription.content_hash
+    const session = canonicalWorkout.buildCanonicalSession({
+      ...prescription, title: 'Saved synthetic session',
+      success_criteria: ['Finish the saved dose.', { text: 'Keep conversation comfortable.', ceiling: { rpe: 4 } }],
+      adjustment_criteria: ['Walk if effort rises.', { instruction: 'Reduce the saved dose.',
+        note: 'SavedUnbrokenCriterion'.repeat(8) }],
+      stop_criteria: ['Stop for sharp pain.', { instruction: 'Stop if balance changes.' }],
+    })
+    fixture.surface_manifest.sessions = [session]
+    fixture.plan.plan_data.weeks[0].days[0].sessions = [session]
+    if (family.startsWith('strength_')) fixture.plan.plan_data.planMode = 'hybrid'
+    const before = JSON.stringify(session)
+    const state = await installAuthenticatedApi(page, { responses: [
+      ['GET /api/plans/my', fixture], ['GET /api/plans/adaptation/current', { proposal: null }],
+    ] })
+    await page.goto('/plan')
+    await expect(page.getByRole('region', { name: 'Weekly Run Brief' })).toBeVisible()
+    await page.locator('.forged-mission-card').click()
+    const details = page.locator('summary').filter({ hasText: 'Workout details and export readiness' })
+    await expect(details.first()).toBeVisible()
+    const detailParents = details.locator('..')
+    for (const node of await detailParents.all()) await expect(node).not.toHaveAttribute('open', '')
+    // The mission uses the weekly-brief projection; the workout section uses
+    // CanonicalSessionTruth's session fallback. Exercise both, including objects.
+    const brief = page.locator('.forged-day-brief')
+    const fallback = details.last().locator('xpath=ancestor::section[1]')
+    for (const surface of [brief, fallback]) {
+      await expect(surface).toBeVisible()
+      for (const label of ['Done when', 'Adjust when', 'Stop when']) {
+        const element = surface.getByText(label, { exact: true })
+        await expect.soft(element).toBeVisible()
+        if (await element.count() === 1) {
+          expect.soft(await element.evaluate(el => Boolean(el.closest('details'))), label + ' must be outside details').toBe(false)
+        }
+      }
+      for (const text of ['Finish the saved dose.', 'Keep conversation comfortable.', 'Walk if effort rises.',
+        'Reduce the saved dose.', 'Stop for sharp pain.', 'Stop if balance changes.']) {
+        await expect.soft(surface.getByText(text, { exact: false }).last()).toBeVisible()
+      }
+      await expect.soft(surface).not.toContainText('[object Object]')
+    }
+    for (const node of await detailParents.all()) await expect(node).not.toHaveAttribute('open', '')
+    const layout = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth,
+      scroll: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) }))
+    expect(layout.scroll).toBeLessThanOrEqual(layout.viewport)
+    expect(JSON.stringify(session)).toBe(before)
+    expect(state.requests.filter(r => r.method !== 'GET' && r.pathname.startsWith('/api/plans'))).toEqual([])
+    assertCleanApiAndRuntime(state, errors)
+  })
+}

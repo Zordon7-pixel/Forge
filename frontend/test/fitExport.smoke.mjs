@@ -387,6 +387,57 @@ try {
   timePrimary.sessions[0].prescription_basis = 'time'
   assert.deepEqual(delivery.buildWatchRepresentation({ surfaceManifest: timePrimary }).goal,
     { type: 'time', value: 26.5, unit: 'minute' })
+  // Gap2: old Watch notes are a JS payload; FIT remains FORGE_META/FORGE_STEP.
+  const { default: gap2 } = await import('../../backend/test/canonicalExecutionCriteria.smoke.js')
+  const saved = JSON.parse(gap2.LEGACY_SET_JSON).sessions[0]
+  const before = JSON.stringify(saved)
+  const oldRequest = { surfaceManifest: canonicalManifest(saved), sessionId: saved.session_id }
+  const oldWatch = buildAcceptedCanonicalWorkout(oldRequest)
+  assert.equal(oldWatch.notes, [...saved.adjustment_criteria, ...saved.stop_criteria].map(String).join(' '),
+    'preserve the existing historical Watch notes contract, including Unicode')
+  assert.ok(oldWatch.notes.includes('récupération'))
+  const oldDecoded = decodeFit(encodeWorkoutFit(oldRequest))
+  assert.deepEqual(oldDecoded.errors, [])
+  const oldHeader = firstMessage(oldDecoded.messages, 'workoutMesgs')
+  assert.equal(forgeMetadata(oldHeader.wktDescription, 'FORGE_META:').hash, saved.content_hash)
+  assert.equal(JSON.stringify(saved), before, 'export must never rewrite long historical arrays')
+
+  // Check new notes only AFTER binary identity/steps have been verified, so a RED
+  // prose assertion cannot hide a metadata or decoding failure.
+  const noteFailures = []
+  for (const family of ['easy_run', 'recovery_run', 'long_aerobic', 'threshold_run', 'interval_run']) {
+    const fresh = gap2.fresh(family, { adaptive: false })
+    const snapshot = JSON.stringify(fresh)
+    const request = { surfaceManifest: canonicalManifest(fresh), sessionId: fresh.session_id }
+    const accepted = buildAcceptedCanonicalWorkout(request)
+    const representation = buildFitWorkoutRepresentation(request)
+    const { messages, errors } = decodeFit(encodeWorkoutFit(request))
+    assert.deepEqual(errors, [])
+    const header = firstMessage(messages, 'workoutMesgs')
+    const metadata = forgeMetadata(header.wktDescription, 'FORGE_META:')
+    assert.deepEqual(metadata, { sid: fresh.session_id, sr: fresh.session_revision,
+      pid: fresh.plan_id, pr: fresh.plan_revision, sfr: 6, er: accepted.identity.export_revision,
+      hash: fresh.content_hash, cap: { FULLY_STRUCTURED: 'FULL', PARTIALLY_STRUCTURED: 'PARTIAL',
+        MANUAL_COMPONENTS_REQUIRED: 'MANUAL', NOT_EXPORTABLE: 'NONE' }[representation.capability.classification] })
+    const decodedSteps = messageList(messages, 'workoutStepMesgs')
+    assert.equal(header.numValidSteps, representation.steps.length)
+    assert.equal(decodedSteps.length, representation.steps.length)
+    decodedSteps.forEach((step, index) => {
+      const expected = representation.steps[index]
+      const decoded = decodeFitStepMetadata(step.notes, fresh.session_id)
+      assert.equal(decoded.step_id, expected.step_id)
+      assert.equal(decoded.type, expected.canonical_type)
+      assert.deepEqual(decoded.target, expected.target)
+    })
+    assert.equal(JSON.stringify(fresh), snapshot)
+    try {
+      assert.equal(accepted.notes, [...fresh.adjustment_criteria, ...fresh.stop_criteria].map(String).join(' '))
+      assert.ok(Buffer.byteLength(accepted.notes, 'utf8') <= 254, family + ': new notes exceed 254 UTF8 bytes')
+      assert.ok(accepted.notes.includes(gap2.STOP), family + ': Watch notes must retain complete universal safety sentence')
+      assert.ok(accepted.notes.includes(gap2.RECOVERY), family + ': Watch notes must retain recovery no-makeup sentence')
+    } catch (error) { noteFailures.push(error.message) }
+  }
+  assert.deepEqual(noteFailures, [], 'Gap2 newly generated Watch notes contract')
   console.log('PASS fitExport.smoke')
 } catch (error) {
   console.error('FAIL fitExport.smoke')
