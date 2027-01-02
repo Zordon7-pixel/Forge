@@ -8,6 +8,7 @@ import {
   deriveRacePlanReconciliation,
   deriveTravelTrainingChoices,
   normalizeTravelWorkoutOverride,
+  selectTrainingInjury,
 } from '../src/lib/travelTraining.js'
 
 const today = '2026-08-03'
@@ -96,6 +97,22 @@ const ordinaryRun = deriveTravelTrainingChoices({
 })
 assert.equal(ordinaryRun.shouldPrompt, false, 'ordinary planned run does not add duplicate coaching')
 assert.equal(ordinaryRun.needsLocation, true, 'an unfinished scheduled run is relevant before location is known')
+
+// Reports are newest first. A mild report must not mask an older safety hold.
+const mild = { id: 'newer', pain_level: 2 }
+const severe = { id: 'older', pain_level: 8 }
+assert.equal(selectTrainingInjury([mild, severe]), severe)
+const invalidPain = [null, '2', -1, 2.5].map(pain_level => ({ pain_level }))
+for (const entry of [severe, { unknown: true }, null, {}, ...invalidPain]) {
+  const selected = selectTrainingInjury([mild, entry])
+  assert.equal(currentTrainingRestriction(runExecution, null, selected)?.blocked, true, JSON.stringify(entry))
+}
+assert.deepEqual(selectTrainingInjury(undefined), { unknown: true })
+const mildOnly = selectTrainingInjury([mild, { id: 'older', pain_level: 3 }])
+assert.equal(mildOnly, mild)
+assert.equal(currentTrainingRestriction(runExecution, null, mildOnly)?.blocked, false)
+assert.equal(selectTrainingInjury([]), null)
+
 // Stale daily details can race a newer injury read on both Dashboard and Plan.
 for (const activeInjury of [{ id: 'neck', pain_level: 9 }, { unknown: true }]) {
   const checkinData = { life_flags: '["traveling"]' }

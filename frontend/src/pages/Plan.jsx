@@ -24,7 +24,7 @@ import {
 } from '../lib/planCalendar'
 import { withActiveRunReturnTarget } from '../lib/activeRunControls'
 import { resolveReadiness } from '../lib/truthConsistency'
-import { currentTrainingRestriction, deriveRacePlanReconciliation } from '../lib/travelTraining'
+import { currentTrainingRestriction, deriveRacePlanReconciliation, selectTrainingInjury } from '../lib/travelTraining'
 import { deleteActivePlan, removeScheduledWorkout } from '../lib/selfServiceRemoval'
 import { buildWeeklyRunBrief } from '../lib/weeklyRunBrief'
 import { executionAllowsSession, fetchDailyExecution } from '../lib/dailyExecution'
@@ -260,7 +260,7 @@ export default function Plan() {
       if (racesRes) setRaces(Array.isArray(racesRes.data?.races) ? racesRes.data.races : [])
       if (runsRes) setRuns(Array.isArray(runsRes.data) ? runsRes.data : Array.isArray(runsRes.data?.runs) ? runsRes.data.runs : [])
       setTravelCheckin(checkinRes.data || null)
-      setTravelActiveInjury((injuryRes.data?.injuries || [])[0] || null)
+      setTravelActiveInjury(selectTrainingInjury(injuryRes.data?.injuries))
       setTravelInjurySafetyAvailable(Array.isArray(injuryRes.data?.injuries) && injuryRes.data.safetyUnavailable !== true)
       setTravelReadinessData(readinessRes.data || null)
       setWeeklyGear({

@@ -372,7 +372,14 @@ function WaiverGate({ children }) {
 
   useEffect(() => {
     const session = getAuthSession()
-    if (!session.token) return
+    if (!session.token) {
+      // A cross-tab token replacement can briefly leave storage empty.
+      const timeout = window.setTimeout(() => {
+        const current = getAuthSession()
+        if (!current.token && current.generation === session.generation) window.location.replace('/login')
+      }, 3000)
+      return () => window.clearTimeout(timeout)
+    }
     let active = true
     api.get('/auth/me', { forgeAuthSession: session })
       .then(({ data }) => {

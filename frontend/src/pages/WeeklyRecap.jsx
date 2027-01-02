@@ -6,6 +6,7 @@ import api from '../lib/api'
 import LoadingRunner from '../components/LoadingRunner'
 import ProGate from '../components/ProGate'
 import AiGuidanceNote from '../components/AiGuidanceNote'
+import TrainingRestrictionNotice from '../components/TrainingRestrictionNotice'
 import useDialogFocus from '../lib/useDialogFocus'
 import { buildWeeklyRecapView } from '../lib/dashboardBrief'
 
@@ -79,7 +80,8 @@ export function WeeklyRecapPresenter({ data, modal = false }) {
         </section>
       )}
 
-      {view.nextWeek && (
+      <TrainingRestrictionNotice restriction={data.restriction} />
+      {!data.restriction?.blocked && view.nextWeek && (
         <section className="weekly-recap-detail weekly-recap-next" aria-labelledby={modal ? 'weekly-next-modal' : 'weekly-next-page'}>
           <div className="weekly-recap-detail-heading">
             <Brain size={17} aria-hidden="true" />

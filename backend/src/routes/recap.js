@@ -138,15 +138,18 @@ async function buildWeeklyRecap(userId, { isPro = false, planningDateLocal } = {
     { kind: 'run', safetyScope: ['IMPACT'] }, { planningDateLocal });
   let restriction = await check();
   let aiInsight;
-  if (!restriction && isPro) {
+  if (!restriction?.blocked && isPro) {
     aiInsight = await generateWeeklyInsight({ userId, weekLabel, summary });
     restriction = await check();
   }
-  const insight = restriction?.message || aiInsight || deterministicWeeklyInsight(summary);
+  const insight = restriction?.blocked
+    ? restriction.message
+    : aiInsight || deterministicWeeklyInsight(summary);
 
   return {
     ...summary,
     insight,
+    ...(restriction && { restriction }),
     // Legacy compatibility for existing dashboard recap surfaces
     totalWorkouts: liftSessions,
     totalMinutes: Math.round((totalRunSeconds + lifts.reduce((s, l) => s + Number(l.workout_duration_seconds || 0), 0)) / 60),

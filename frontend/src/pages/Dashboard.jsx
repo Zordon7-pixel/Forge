@@ -25,7 +25,7 @@ import { getAuthSession, isAuthSessionCurrent, subscribeAuthSession } from '../l
 import { consumeOnboardingNotice } from '../lib/onboardingHandoff'
 import { isRunningActivity } from '../lib/activityType'
 import { combineRecentActivity } from '../lib/recentActivity'
-import { currentTrainingRestriction } from '../lib/travelTraining'
+import { currentTrainingRestriction, selectTrainingInjury } from '../lib/travelTraining'
 import TrainingRestrictionNotice from '../components/TrainingRestrictionNotice'
 import TravelTrainingPrompt from '../components/TravelTrainingPrompt'
 import CoachsLogCard from '../components/CoachsLogCard'
@@ -438,7 +438,7 @@ export default function Dashboard() {
         setNextRace(nextRaceRes.data?.race || null)
         const gearShoes = gearRes.data?.shoes || []
         setShoeAlerts(gearShoes.filter((shoe) => Boolean(shoe.alert)))
-        setActiveInjury((injuryRes.data?.injuries || [])[0] || null)
+        setActiveInjury(selectTrainingInjury(injuryRes.data?.injuries))
         setInjurySafetyAvailable(Array.isArray(injuryRes.data?.injuries) && injuryRes.data.safetyUnavailable !== true)
         setWeeklyCalories(recapRes.data?.totalCalories || 0)
         setWeeklyRecap(recapRes.data || null)
@@ -672,7 +672,7 @@ export default function Dashboard() {
   const calendarRec = useMemo(() => recommendationFromExecution(execution), [execution])
   const calendarOwnsToday = Boolean(execution?.hasPlan && execution?.hasDay)
   const restriction = currentTrainingRestriction(execution, checkinData, injurySafetyAvailable ? activeInjury : { unknown: true })
-  const effectiveRecommendation = restriction ? null : calendarRec || (calendarOwnsToday ? null : nextRecommendation)
+  const effectiveRecommendation = restriction?.blocked ? null : calendarRec || (calendarOwnsToday ? null : nextRecommendation)
   const hasRunRecordedToday = useMemo(() => {
     const todayISO = localDateISO()
     return runs.some((run) => isRunningActivity(run) && runOccurredOnDate(run, todayISO))

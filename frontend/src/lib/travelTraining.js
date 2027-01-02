@@ -187,6 +187,20 @@ export function normalizeTravelWorkoutOverride(value) {
   return buildTravelRecoveryWorkout({ date: value.date })
 }
 
+function blockingPain(pain) {
+  return !Number.isInteger(pain) || pain < 0 || pain >= 8
+}
+
+// Active reports arrive newest first, not in order of severity.
+export function selectTrainingInjury(injuries) {
+  if (!Array.isArray(injuries)) return { unknown: true }
+  for (const injury of injuries) {
+    if (!injury || injury.unknown) return { unknown: true }
+    if (blockingPain(injury.pain_level)) return injury
+  }
+  return injuries[0] ?? null
+}
+
 // The live check-in and daily plan load independently. A hold on either
 // response wins over an older advisory or a positive readiness score.
 export function currentTrainingRestriction(execution, checkinData, activeInjury) {
@@ -194,7 +208,7 @@ export function currentTrainingRestriction(execution, checkinData, activeInjury)
   const hold = sources.find(item => item?.blocked)
   if (hold) return hold
   if (activeInjury?.unknown) return { blocked: true, message: 'Safety hold. Injury information is unavailable. Refresh to try again.' }
-  if (hasActiveInjury(activeInjury) && (activeInjury?.pain_level >= 8 || activeInjury?.pain_level == null)) {
+  if (hasActiveInjury(activeInjury) && blockingPain(activeInjury.pain_level)) {
     return { blocked: true, message: 'Safety hold. Your active injury takes precedence over readiness. Review the report before training.' }
   }
   return sources.find(Boolean) || (hasActiveInjury(activeInjury) || checkinLifeFlags(checkinData).includes('injured')
@@ -220,7 +234,7 @@ export function deriveTravelTrainingChoices({
   const scheduledLift = !restBlocked && execution?.lift && execution.lift.completed !== true
     ? execution.lift
     : null
-  const injuryBlocked = Boolean(currentTrainingRestriction(execution, checkinData, activeInjury))
+  const injuryBlocked = currentTrainingRestriction(execution, checkinData, activeInjury)?.blocked
   const readinessTruth = readinessState(readiness)
   const choices = []
   const safeToTrain = !injuryBlocked && readinessTruth.available && !readinessTruth.poor

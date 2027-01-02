@@ -4,7 +4,9 @@ import test from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Link, MemoryRouter } from 'react-router'
+import * as icons from 'lucide-react'
 import ts from 'typescript'
+import { buildWeeklyRecapView } from '../src/lib/dashboardBrief.js'
 import { normalizeExecution, recommendationFromExecution } from '../src/lib/dailyExecutionCore.js'
 import { currentTrainingRestriction, deriveTravelTrainingChoices } from '../src/lib/travelTraining.js'
 
@@ -30,6 +32,25 @@ const scheduled = { hasPlan: true, hasDay: true, week: 1, sessions: [run, lift],
 const legacy = { recommendationType: 'tempo' }
 const hold = { code: 'INJURY_HOLD', blocked: true, message: 'Safety hold from check-in.' }
 const warning = { code: 'ACTIVE_INJURY', blocked: false, message: 'Review your open injury report before training.' }
+
+test('WeeklyRecap shows an injury warning alongside the normal next-week insight', () => {
+  const { outputText } = ts.transpileModule(read('pages/WeeklyRecap.jsx'), {
+    fileName: 'WeeklyRecap.jsx',
+    compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const imports = {
+    'lucide-react': icons,
+    '../lib/dashboardBrief': { buildWeeklyRecapView },
+    '../components/TrainingRestrictionNotice': { default: Notice },
+  }
+  const Presenter = new Function('React', 'exports', 'require', outputText + '\nreturn exports.WeeklyRecapPresenter')(
+    React, {}, name => imports[name] || {})
+  const data = { restriction: warning, insight: 'Keep next week consistent.' }
+  const html = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(Presenter, { data })))
+  assert.match(html, /role="alert".*Active injury/)
+  assert.ok(html.includes(warning.message))
+  assert.ok(html.includes(data.insight))
+})
 
 for (const { label, injury, checkinData, restriction, unavailable, warn } of [
   { label: 'healthy' },
