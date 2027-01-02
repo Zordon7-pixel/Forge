@@ -385,6 +385,7 @@ function canonicalBriefFields(session) {
     steps: session.steps,
     targetProvenance: session.targetProvenance,
     purposeReasonCodes: session.purposeReasonCodes,
+    successCriteria: session.successCriteria,
     adjustmentCriteria: session.adjustmentCriteria,
     stopCriteria: session.stopCriteria,
     safetyScope: session.safetyScope,

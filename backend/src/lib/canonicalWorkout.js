@@ -13,6 +13,7 @@ const {
 } = require('./goalBackwardContracts');
 const { resolveStressVector } = require('./goalBackwardLoad');
 const { buildCanonicalMaterialTarget } = require('./goalBackwardTargets');
+const { buildExecutionCriteria } = require('./canonicalExecutionCriteria');
 const { canonicalStringify, canonicalHash } = require('./racePlanPolicy');
 const {
   REGISTRY: HYROX_REGISTRY,
@@ -1552,9 +1553,6 @@ function materializeCanonicalSession(input = {}) {
     ...(skeleton.scheduled_start_at ? { scheduled_start_at: skeleton.scheduled_start_at } : {}),
     timezone: String(input.timezone || decision.timezone || 'UTC'),
     steps,
-    success_criteria: ['Complete the canonical work as prescribed.'],
-    adjustment_criteria: ['Use the recorded adjustment and safety criteria when needed.'],
-    stop_criteria: ['Stop when a recorded safety ceiling is reached.'],
     requirement_id: skeleton.requirement_id,
     supports_requirement_id: skeleton.supports_requirement_id || undefined,
     supports_session_id: skeleton.supports_session_id || undefined,
@@ -1569,10 +1567,6 @@ function materializeCanonicalSession(input = {}) {
       objective_ids: clone(source.adaptive_prescription.objective_ids),
       progression_family: source.adaptive_prescription.progression_family,
       dose_basis: clone(source.adaptive_prescription.dose_basis),
-      success_criteria: ['Complete the work within the prescribed effort range.'],
-      adjustment_criteria: ['Reduce effort or omit remaining repetitions if the target cannot be maintained.',
-        'Do not make up omitted work on a recovery day.'],
-      stop_criteria: ['Stop for pain, dizziness, chest discomfort, or unusual breathlessness.'],
     } : {}),
     ...(STRENGTH_FAMILIES.has(family) ? { strength_dose_accounting_version: require('./strengthDoseAccounting').VERSION } : {}),
     ...(source.strength_distribution ? { strength_distribution: clone(source.strength_distribution),
@@ -1584,8 +1578,10 @@ function materializeCanonicalSession(input = {}) {
       source.adaptive_prescription.accessory_declarations || []);
     if (semantics) canonicalInput.workout_semantics = semantics;
   }
-  const canonical = family === 'hyrox_partial_simulation' && !adaptive
-    ? buildPartialRaceOrderCluster({
+  if (family === 'hyrox_partial_simulation' && !adaptive) {
+    // Resolve the cluster with its existing constructor and source precedence.
+    // Only this fresh-materialization seam adds new criteria before final hashing.
+    canonicalInput = buildPartialRaceOrderCluster({
       ...clone(source),
       ...canonicalInput,
       session_id: sessionId,
@@ -1593,8 +1589,12 @@ function materializeCanonicalSession(input = {}) {
       timezone: String(input.timezone || decision.timezone || 'UTC'),
       training_age_class: input.training_age_class ?? decision.training_age_class,
       planning_instant: input.planning_instant,
-    })
-    : buildCanonicalSession(canonicalInput);
+    });
+  }
+  const canonical = buildCanonicalSession({
+    ...canonicalInput,
+    ...buildExecutionCriteria(canonicalInput, source),
+  });
   const canonicalExercises = STRENGTH_FAMILIES.has(family) ? (source.main || source.exercises).map((exercise, index) => {
     const target = canonical.steps.filter(step => step.type === 'strength_exercise')[index].target;
     return { ...clone(exercise), sourcePrescription: clone(exercise.sourcePrescription || exercise), sets: target.sets,

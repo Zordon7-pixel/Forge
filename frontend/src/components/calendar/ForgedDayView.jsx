@@ -43,6 +43,7 @@ function labelText(value) {
   return humanizeMachineValue(value, { casing: 'title', fallback: '' })
 }
 function displayValue(value) {
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
   const scalar = str(value)
   if (scalar) return scalar
   if (Array.isArray(value)) return value.map(displayValue).filter(Boolean).join(', ')
@@ -340,6 +341,7 @@ function CanonicalSessionTruth({ canonical, session = null, px, units, treadmill
     steps: session.steps,
     targetProvenance: session.targetProvenance,
     purposeReasonCodes: session.purposeReasonCodes,
+    successCriteria: session.successCriteria,
     adjustmentCriteria: session.adjustmentCriteria,
     stopCriteria: session.stopCriteria,
     safetyScope: session.safetyScope,
@@ -353,10 +355,26 @@ function CanonicalSessionTruth({ canonical, session = null, px, units, treadmill
   const steps = canonicalStepRows(Array.isArray(truth.steps) ? truth.steps : [])
   const targetProvenance = Array.isArray(truth.targetProvenance) ? truth.targetProvenance : []
   const purposeReasonCodes = Array.isArray(truth.purposeReasonCodes) ? truth.purposeReasonCodes : []
+  const successCriteria = Array.isArray(truth.successCriteria) ? truth.successCriteria : []
   const adjustmentCriteria = Array.isArray(truth.adjustmentCriteria) ? truth.adjustmentCriteria : []
   const stopCriteria = Array.isArray(truth.stopCriteria) ? truth.stopCriteria : []
   const capability = truth.capability?.classification || 'NOT_EXPORTABLE'
   return (
+    <div style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+      <div style={{ marginTop: 10, fontSize: px(12), lineHeight: 1.5 }}>
+        {[
+          ['Done when', successCriteria],
+          ['Adjust when', adjustmentCriteria],
+          ['Stop when', stopCriteria],
+        ].map(([label, values]) => (
+          <div key={label} style={{ marginTop: 8 }}>
+            <strong>{label}</strong>
+            {values.length > 0
+              ? <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{values.map((item, index) => <li key={index}>{customerValue(item)}</li>)}</ul>
+              : <p style={{ margin: '4px 0 0' }}>No saved criteria.</p>}
+          </div>
+        ))}
+      </div>
     <details style={{ minWidth: 0, marginTop: 10, padding: '9px 10px', border: '1px solid rgba(60,55,45,0.15)', borderRadius: 8, overflowWrap: 'anywhere' }}>
       <summary style={{ minHeight: 44, display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: px(13), fontWeight: 900 }}>Workout details and export readiness</summary>
       <div style={{ minWidth: 0, fontSize: px(11), lineHeight: 1.5, overflowWrap: 'anywhere' }}>
@@ -381,8 +399,6 @@ function CanonicalSessionTruth({ canonical, session = null, px, units, treadmill
           </ul></div>
         )}
         <p><strong>Safety:</strong> {safetyScopeList(truth.safetyScope)} · {executabilityLabel(truth.executability)}</p>
-        {adjustmentCriteria.length > 0 && <div><strong>Adjust when</strong><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{adjustmentCriteria.map((item) => <li key={item}>{customerValue(item)}</li>)}</ul></div>}
-        {stopCriteria.length > 0 && <div><strong>Stop when</strong><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{stopCriteria.map((item) => <li key={item}>{customerValue(item)}</li>)}</ul></div>}
         <details style={{ minWidth: 0, marginTop: 8 }}>
           <summary style={{ minHeight: 44, display: 'flex', alignItems: 'center', cursor: 'pointer', fontWeight: 900 }}>Technical verification</summary>
           <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -399,6 +415,7 @@ function CanonicalSessionTruth({ canonical, session = null, px, units, treadmill
         </details>
       </div>
     </details>
+    </div>
   )
 }
 
