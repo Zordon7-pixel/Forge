@@ -83,11 +83,11 @@ export function treadmillTarget(target, units, showGuide = false, displayUnits =
   const limits = Object.entries(ceiling || {}).map(([key, value]) => {
     const limit = key.endsWith('pace_s_per_km') && speedLabel(value, value, true, units, 'upper')
     if (limit) return limit // Preserve the established speed-ceiling convention.
-    return displayUnits ? canonicalTargetValue({ stop_ceiling: { [key]: value } }, units).replace(/^Stop ceiling: /, '')
+    return displayUnits ? canonicalTargetValue({ stop_ceiling: { [key]: value } }, units, { displayUnits }).replace(/^Stop ceiling: /, '')
       : canonicalTargetValue({ [key]: value })
   }).filter(Boolean)
   return [
-    canonicalTargetValue(other, displayUnits ? units : undefined),
+    canonicalTargetValue(other, displayUnits ? units : undefined, { displayUnits }),
     canonicalTargetValue({ 'Cadence (steps/min)': cadence, 'Reference only (sec/km)': showGuide ? null : reference }),
     speed || canonicalTargetValue({ pace_range_s_per_km: pace }),
     guide && `Reference speed (guide only): ${guide}`,

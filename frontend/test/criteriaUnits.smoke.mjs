@@ -7,10 +7,32 @@ import { criteriaUnitSession } from './fixtures/criteriaUnits.mjs'
 // MED-1 shared formatter contract for future display-only criteria conversion.
 // Existing no-units callers retain their canonical serialization contract.
 let failures = 0
+// MED1GUIDE: same target field order as watchRunPlan's WORK step, used by
+// the existing adaptive pace guide browser acceptance. Keep every target.
+for (const units of ['imperial', 'metric']) {
+  const target = { distance_m: 3000, duration_s: 1200, rpe_range: { minimum: 3, maximum: 4 },
+    reference_pace_range_s_per_km: { minimum: 300, maximum: 320 } }
+  const before = JSON.stringify(target)
+  const guide = units === 'metric' ? '5:00–5:20/km' : '8:03–8:35/mi'
+  for (const [name, render, expected] of [
+    ['general guide contract', () => canonicalTargetValue(target, units),
+      `3000 m · 20 min · RPE: 3–4 · Reference pace (guide only): ${guide}`],
+    ['criteria guide opt-in', () => canonicalTargetValue(target, units, { displayUnits: true }),
+      `20 min · RPE: 3–4 · ${units === 'metric' ? '3 km' : '1.86 mi'} · Reference pace (guide only): ${guide}`],
+    ['legacy no-units export', () => canonicalTargetValue(target),
+      '3000 m · 20 min · RPE: 3–4 · reference pace range s per km: 300–320'],
+  ]) {
+    try {
+      assert.equal(render(), expected)
+      assert.equal(JSON.stringify(target), before)
+      console.log('PASS', units, name)
+    } catch (error) { failures++; console.error('FAIL', units, name, error.message) }
+  }
+}
 for (const units of ['imperial', 'metric']) for (const treadmill of [false, true]) {
   const render = target => treadmill
     ? treadmillStepTarget({ target, provenance: [] }, units, { displayUnits: true })
-    : canonicalTargetValue(target, units)
+    : canonicalTargetValue(target, units, { displayUnits: true })
   for (const [name, target, expected] of [
     ['distance', { distance_m: 5000 }, units === 'metric' ? /5(?:\.0+)? km/ : /3\.11 mi/],
     ['load', { load_kg: 20 }, units === 'metric' ? /20(?:\.0+)? kg/ : /44(?:\.1|\.09)? lb/],

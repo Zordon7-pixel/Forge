@@ -318,19 +318,24 @@ function paceRange(range, units) {
   return `${fast === slow ? fast : `${fast}–${slow}`}/${metric ? 'km' : 'mi'}`
 }
 
-export function canonicalTargetValue(target = {}, units) {
+export function canonicalTargetValue(target = {}, units, { displayUnits = false } = {}) {
   if (!target || typeof target !== 'object') return ''
   if (units === 'metric' || units === 'imperial') {
     // Put effort before the guide regardless of serialized key order.
-    const { pace_range_s_per_km, reference_pace_range_s_per_km, distance_m, load_kg, stop_ceiling, ...other } = target
+    const { pace_range_s_per_km, reference_pace_range_s_per_km, ...fields } = target
     const pace = paceRange(pace_range_s_per_km, units)
     const guide = paceRange(reference_pace_range_s_per_km, units)
+    // General targets retain their original field order and non-pace units.
+    // Expanded distance/load/ceiling formatting is an explicit criteria option.
+    if (!displayUnits) return [canonicalTargetValue(fields), pace && `Pace: ${pace}`, guide && `Reference pace (guide only): ${guide}`]
+      .filter(Boolean).join(' · ')
+    const { distance_m, load_kg, stop_ceiling, ...other } = fields
     const number = value => String(Number(value.toFixed(2)))
     const limits = Object.entries(stop_ceiling || {}).map(([key, value]) => {
       const bound = key.startsWith('minimum_') ? 'Minimum' : 'Maximum'
       const field = key.replace(/^(minimum|maximum)_/, '')
-      const limit = field === 'pace_s_per_km' ? canonicalTargetValue({ pace_range_s_per_km: { minimum: value, maximum: value } }, units)
-        : canonicalTargetValue({ [field]: value }, units)
+      const limit = field === 'pace_s_per_km' ? canonicalTargetValue({ pace_range_s_per_km: { minimum: value, maximum: value } }, units, { displayUnits })
+        : canonicalTargetValue({ [field]: value }, units, { displayUnits })
       return `${bound} ${limit}`
     })
     return [canonicalTargetValue(other),
