@@ -4439,16 +4439,23 @@ test('J08 F1 deleting A keeps only B’s queued run and never replays A or legac
 
 // MED-1: display-only units, on both stock mobile projects. Stored prescriptions
 // stay canonical; assertions target criteria lists, not the neighboring targets.
-for (const units of ['imperial', 'metric']) for (const kind of ['fresh-run', 'saved-run', 'guide', 'fresh-strength', 'saved-strength']) {
-  for (const treadmill of kind.includes('strength') ? [false] : [false, true]) {
-    test(`Gap2 MED-1 criteria units ${units} ${treadmill ? 'treadmill' : 'outdoor'} ${kind}`, async ({ page }) => {
+for (const units of ['imperial', 'metric']) for (const kind of ['fresh-run', 'saved-run', 'guide', 'fresh-strength', 'saved-strength', 'saved-hyrox']) {
+  for (const treadmill of kind.includes('strength') || kind === 'saved-hyrox' ? [false] : [false, true]) {
+    test(`Gap2 MED-1 criteria units ${units} ${treadmill ? 'treadmill' : 'outdoor'} ${kind}`, async ({ page }, testInfo) => {
       const errors = collectRuntimeErrors(page)
       const strength = kind.includes('strength'), metric = units === 'metric'
+      const hyrox = kind === 'saved-hyrox'
       const fixture = goalBackwardV24PlanFixture({ dateISO: today, day: todayDay,
         featureMode: 'on', safetyAction: 'NORMAL', safetyScope: [], safetyReasonCodes: [],
-        workoutFamily: strength ? 'strength_upper' : kind === 'guide' ? 'easy_run' : 'steady_run' })
+        workoutFamily: hyrox ? 'hyrox_station_skill' : strength ? 'strength_upper' : kind === 'guide' ? 'easy_run' : 'steady_run' })
       const session = criteriaUnitSession(fixture.surface_manifest.sessions[0], kind)
       expect(canonicalWorkout.validateCanonicalSession(session).valid).toBe(true)
+      if (hyrox) {
+        expect(session.workout_family).toBe('hyrox_station_skill')
+        expect(session.kind).toBe('hyrox')
+        expect(session.steps[0]).toMatchObject({ type: 'station', station_id: 'synthetic-carry',
+          target: { duration_s: 95, distance_m: 5000, load_kg: 20 } })
+      }
       fixture.surface_manifest.sessions = [session]
       fixture.plan.plan_data.weeks[0].days[0].sessions = [session]
       if (strength) fixture.plan.plan_data.planMode = 'hybrid'
@@ -4476,7 +4483,15 @@ for (const units of ['imperial', 'metric']) for (const kind of ['fresh-run', 'sa
           expect(await criteria.evaluate(el => Boolean(el.closest('details')))).toBe(false)
           await expect.soft(criteria).not.toContainText(/\bs\/km\b|\b5000\s*m\b|\b95\s*s\b/)
         }
-        if (strength) {
+        if (hyrox) {
+          await expect.soft(done).toContainText('station work')
+          await expect.soft(done).toContainText(metric ? /5(?:\.0+)? km/ : /3\.11 mi/)
+          await expect.soft(done).toContainText('1 min 35 sec')
+          await expect.soft(done).toContainText(metric ? /20(?:\.0+)? kg/ : /44(?:\.1|\.09)? lb/)
+          await expect.soft(done).not.toContainText(/pace|mph|km\/h|\/mi|\/km/i)
+          await expect.soft(block('Adjust when')).toContainText('1 min 35 sec')
+          await expect.soft(block('Adjust when')).toContainText(metric ? /20(?:\.0+)? kg/ : /44(?:\.1|\.09)? lb/)
+        } else if (strength) {
           if (!metric) await expect.soft(done).not.toContainText(/\b20 kg\b/)
           if (kind === 'fresh-strength') await expect.soft(done).toContainText('controlled technique')
           if (kind.startsWith('saved')) {
@@ -4500,8 +4515,17 @@ for (const units of ['imperial', 'metric']) for (const kind of ['fresh-run', 'sa
           await expect.soft(block('Stop when')).toContainText('1 min 35 sec')
           await expect.soft(block('Stop when')).toContainText('5 RPE')
         }
+        const criteriaPanel = done.locator('..')
+        expect.soft(await criteriaPanel.evaluate(el => {
+          const bounds = el.getBoundingClientRect()
+          return bounds.left >= 0 && bounds.right <= document.documentElement.clientWidth
+            && el.scrollWidth <= el.clientWidth
+        }), 'criteria fit horizontally in the viewport').toBe(true)
+        await criteriaPanel.screenshot({ path: testInfo.outputPath(`criteria-${surfaces.indexOf(surface) === 0 ? 'brief' : 'fallback'}.png`) })
       }
       for (const node of await details.locator('..').all()) await expect(node).not.toHaveAttribute('open', '')
+      expect(await page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)
+        <= document.documentElement.clientWidth), 'day view has no horizontal overflow').toBe(true)
       expect(JSON.stringify(fixture)).toBe(before)
       expect(canonicalWorkout.canonicalWorkoutHash(session)).toBe(session.content_hash)
       expect(state.requests.filter(r => r.method !== 'GET' && /^\/api\/(plans|users\/settings)/.test(r.pathname))).toEqual([])

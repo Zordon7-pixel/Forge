@@ -650,7 +650,7 @@ export default function ForgedDayView({
       <PaperSection key={hyroxSession.id} title={hyroxSession.title || 'HYROX session'} tone="red" px={px}
         icon={<span className="forged-stamp forged-stamp--hyrox" data-state={sessionState(hyroxSession, completedSet)}><Activity size={16} /></span>}>
         <p className="forged-must-do">Must do</p>
-        <CanonicalSessionTruth session={hyroxSession} px={px} />
+        <CanonicalSessionTruth session={hyroxSession} px={px} units={units} />
         <p className="forged-hand" style={{ margin: '0 0 8px', fontSize: px(15), fontWeight: 800 }}>HYROX-specific session · canonical metric prescription</p>
         {facts.purpose && <p style={{ margin: '0 0 9px', fontSize: px(13), lineHeight: 1.5 }}>{purposeMissionText(facts.purpose)}</p>}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, padding: '9px 10px', borderRadius: 8, background: 'rgba(194,65,12,0.05)', fontSize: px(12) }}>
@@ -831,7 +831,7 @@ export default function ForgedDayView({
       <PaperSection title={canonicalTitle} px={px}
         icon={<span className="forged-stamp forged-stamp--lift" data-state={sessionState(liftSession, completedSet)}><Dumbbell size={16} /></span>}>
         <p className="forged-must-do">Must do</p>
-        <CanonicalSessionTruth session={liftSession} px={px} />
+        <CanonicalSessionTruth session={liftSession} px={px} units={units} />
         {secondaryTitle && <p className="forged-hand" style={{ fontSize: px(15), margin: '0 0 8px', fontWeight: 800 }}>{secondaryTitle}</p>}
         {f.focus && <p className="forged-hand" style={{ fontSize: px(15), margin: '0 0 8px' }}>{f.focus}</p>}
         <div style={{ marginBottom: 10, padding: '9px 10px', border: '1px solid rgba(60,55,45,0.14)', borderRadius: 8, background: 'rgba(255,255,255,0.28)' }}>
