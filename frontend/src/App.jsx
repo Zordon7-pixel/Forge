@@ -388,10 +388,11 @@ function WaiverGate({ children }) {
     return () => { active = false }
   }, [generation])
 
-  if (!getAuthSession().token) return <Navigate to="/login" replace />
-  if (!isAuthSessionCurrent(gate?.session)) return <PageFallback />
+  if (!gate) return <PageFallback />
+  const current = isAuthSessionCurrent(gate.session)
 
   if (gate.showWaiver) {
+    if (!current) return <PageFallback />
     const { session } = gate
     return (
       <>
@@ -420,7 +421,14 @@ function WaiverGate({ children }) {
     )
   }
 
-  return children
+  // Keep the existing page mounted across a storage switch or profile token
+  // refresh, but hide it until the new session passes its own waiver check.
+  return (
+    <>
+      <div style={{ display: current ? 'contents' : 'none' }}>{children}</div>
+      {!current && <PageFallback />}
+    </>
+  )
 }
 
 function ServiceWorkerUpdateNotice() {
