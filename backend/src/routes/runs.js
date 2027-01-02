@@ -541,8 +541,9 @@ function runRestriction(req) {
 router.get('/next-recommendation', auth, async (req, res) => {
   try {
     const restriction = await runRestriction(req);
-    if (restriction) return res.json({ recommendationType: 'rest', reason: restriction.message, restriction });
-    res.json(await buildNextRecommendation(req.user.id, { includeBrief: true }));
+    if (restriction?.blocked) return res.json({ recommendationType: 'rest', reason: restriction.message, restriction });
+    const recommendation = await buildNextRecommendation(req.user.id, { includeBrief: true });
+    res.json({ ...recommendation, ...(restriction && { restriction }) });
   } catch (err) {
     res.status(500).json({ error: 'Recommendation failed' });
   }
@@ -552,7 +553,7 @@ router.get('/today-workout.tcx', auth, async (req, res) => {
   try {
     const recommendation = await buildNextRecommendation(req.user.id);
     const restriction = await runRestriction(req);
-    if (restriction) {
+    if (restriction?.blocked) {
       const { status, ...error } = restrictionError(restriction);
       return res.status(status).json(error);
     }

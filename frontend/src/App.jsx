@@ -1,10 +1,10 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { isLoggedIn, getUser, getAuthenticatedUserId } from './lib/auth'
 import { mountForegroundHealthSync, syncConnectedStrava } from './lib/healthForegroundSync'
-import { clearToken, rememberPostAuthRedirect } from './lib/tokenStore'
+import { clearToken, getAuthSession, isAuthSessionCurrent, rememberPostAuthRedirect, subscribeAuthSession } from './lib/tokenStore'
 import { clearPostRunCheckInDraft } from './lib/postRunCheckInDraft'
 import track from './lib/track'
 import Layout from './components/Layout'
@@ -367,45 +367,51 @@ function PrivateRoute({ children }) {
 }
 
 function WaiverGate({ children }) {
-  const [checking, setChecking] = useState(true)
-  const [showWaiver, setShowWaiver] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const generation = useSyncExternalStore(subscribeAuthSession, () => getAuthSession().generation)
+  const [gate, setGate] = useState(null)
 
   useEffect(() => {
+    const session = getAuthSession()
+    if (!session.token) return
     let active = true
-    api.get('/auth/me')
+    api.get('/auth/me', { forgeAuthSession: session })
       .then(({ data }) => {
-        if (!active) return
-        setShowWaiver(data?.user?.waiver_current === false)
+        if (!active || !isAuthSessionCurrent(session)) return
+        setGate({ session, showWaiver: data?.user?.waiver_current === false })
       })
       .catch((err) => {
-        console.error('[WaiverGate] /me check failed:', err)
-        if (active) setShowWaiver(true)
-      })
-      .finally(() => {
-        if (active) setChecking(false)
+        if (!active || !isAuthSessionCurrent(session)) return
+        console.error('[WaiverGate] /me check failed:', err?.message)
+        setGate({ session, showWaiver: true })
       })
 
     return () => { active = false }
-  }, [])
+  }, [generation])
 
-  if (checking) return <PageFallback />
+  if (!getAuthSession().token) return <Navigate to="/login" replace />
+  if (!isAuthSessionCurrent(gate?.session)) return <PageFallback />
 
-  if (showWaiver) {
+  if (gate.showWaiver) {
+    const { session } = gate
     return (
       <>
         <ConsentWaiver
-          loading={saving}
+          key={generation}
+          loading={gate.saving === true}
           onAgree={async (version) => {
-            setSaving(true)
+            if (!isAuthSessionCurrent(session)) return
+            setGate({ ...gate, saving: true })
             try {
-              await acceptWaiver(version)
-              setShowWaiver(false)
-            } finally {
-              setSaving(false)
+              await acceptWaiver(version, session)
+              if (isAuthSessionCurrent(session)) setGate({ session, showWaiver: false })
+            } catch (err) {
+              if (!isAuthSessionCurrent(session)) return
+              console.error('[WaiverGate] acceptance failed:', err?.message)
+              setGate({ session, showWaiver: true })
             }
           }}
           onCancel={() => {
+            if (!isAuthSessionCurrent(session)) return
             clearToken()
             window.location.href = '/login'
           }}

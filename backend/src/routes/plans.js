@@ -9159,7 +9159,7 @@ router.post('/today/bodyweight-alternative', auth, async (req, res) => {
     }
 
     const restriction = await router.unboundWorkoutRestriction(req.user.id, { kind: 'lift' }, { planningDateLocal: dateISO });
-    if (restriction) {
+    if (restriction?.blocked) {
       const { status, ...error } = restrictionError(restriction);
       return res.status(status).json(error);
     }
@@ -9173,7 +9173,7 @@ router.post('/today/bodyweight-alternative', auth, async (req, res) => {
     if (!alternative) {
       return res.status(409).json({ error: 'This lift could not be translated safely for no-equipment training' });
     }
-    return res.json({ alternative });
+    return res.json({ alternative, ...(restriction && { restriction }) });
   } catch (err) {
     console.error('[plans/today/bodyweight-alternative] failed:', err.message);
     return res.status(500).json({ error: 'Could not build the no-equipment alternative' });
