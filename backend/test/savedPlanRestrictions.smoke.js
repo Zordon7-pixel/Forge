@@ -1,6 +1,8 @@
 // Synthetic owner, real route handlers and an in-memory planning transaction.
 // No network, PostgreSQL or model requests.
 const assert = require('node:assert/strict');
+const test = require('node:test');
+const { upcomingLift, checkRestrictionEndpoints } = require('./helpers/restrictionEndpoints');
 const { createDb } = require('./helpers/adaptiveShadowDb');
 const fixture = createDb();
 const { db } = fixture;
@@ -12,6 +14,7 @@ replace('../src/db', fixture.exports);
 replace('../src/lib/exerciseImageRequests', { requestImagesForWorkoutItems: async () => {} });
 let inferences = 0;
 replace('../src/services/ai', {
+  async generateRunBrief() { return {}; },
   async generateWeeklyInsight() {
     inferences++;
     db.exec("UPDATE injury_logs SET cleared=0 WHERE id='report'");
@@ -45,7 +48,8 @@ function snapshot() {
     db.prepare('SELECT * FROM ' + table + ' WHERE user_id=?').all(owner));
 }
 
-async function main() {
+test('Saved plan restrictions, replay, outage and recovery', async t => {
+  t.after(() => db.close());
   const ui = await import('../../frontend/src/lib/dailyExecutionCore.js');
   const { workoutStartDecision } = await import('../../frontend/src/lib/todayPlanAccess.js');
   const { deriveTravelTrainingChoices } = await import('../../frontend/src/lib/travelTraining.js');
@@ -66,6 +70,15 @@ async function main() {
   assert.match((await download()).body, /TrainingCenterDatabase/);
   const pending = await preview();
   const baseline = snapshot();
+  const lift = upcomingLift(baseline[0][0], today);
+  async function request(url, body) {
+    const [, route, ...path] = url.split('/');
+    const result = await call(route, '/' + path.join('/'), body);
+    const headers = Object.fromEntries(Object.entries(result.headers).map(([key, value]) => [key.toLowerCase(), value]));
+    return { status: result.statusCode, body: result.body, headers };
+  }
+  const endpoints = (code, label) => checkRestrictionEndpoints(t.test.bind(t), request, lift, code, label);
+  await endpoints(null);
   await fixture.exports.withPlanningInputMutation(owner, tx => tx.run(
     "INSERT INTO injury_logs(id,user_id,date,body_part,pain_level,cleared) VALUES ('report',?,?,'neck',9,0)", [owner, today]));
   assert.equal((await call('checkin', '/today')).body.restriction.blocked, true);
@@ -95,12 +108,15 @@ async function main() {
     assert.deepEqual(snapshot(), baseline);
   }
 
-  for (const level of [3, 6, 8, 9, null]) {
+  for (const level of [1, 2, 3, 4, 5, 6, 7, 8, 9, null]) {
     db.prepare("UPDATE injury_logs SET pain_level=? WHERE id='report'").run(level);
     const checkinData = (await call('checkin', '/today')).body;
     assert.equal(checkinData.life_flags, '["traveling"]');
     const blocked = level === null || level >= 8;
+    const code = level === null ? 'RESTRICTIONS_UNAVAILABLE' : blocked ? 'INJURY_HOLD' : 'ACTIVE_INJURY';
+    assert.equal(checkinData.restriction.code, code);
     assert.equal(checkinData.restriction.blocked, blocked);
+    await endpoints(code, code + ' pain=' + level);
     const execution = ui.normalizeExecution((await call('plans', '/today')).body);
     assert.equal(execution.hasPlan, true);
     assert.deepEqual(execution.restriction, checkinData.restriction);
@@ -133,6 +149,7 @@ async function main() {
     assert.equal((body.execution || body).restriction.code, 'RESTRICTIONS_UNAVAILABLE');
   }
   await verifyHold(503);
+  await endpoints('RESTRICTIONS_UNAVAILABLE', 'missing injury table');
   assert.equal((await apply(pending)).status, 503);
   db.exec('ALTER TABLE hidden_reports RENAME TO injury_logs');
   db.prepare('UPDATE injury_logs SET cleared=1 WHERE user_id=?').run(owner);
@@ -145,6 +162,4 @@ async function main() {
   db.exec("UPDATE injury_logs SET cleared=1 WHERE id='report'");
   assert.deepEqual(snapshot(), baseline);
   assert.equal((await call('workouts', '/start', { muscle_groups: ['shoulders'] })).statusCode, 201);
-  console.log('Saved plan restriction checks passed, including hold, replay, outage and recovery');
-}
-main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => db.close());
+});

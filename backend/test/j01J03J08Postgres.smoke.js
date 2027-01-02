@@ -12,6 +12,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { Worker, isMainThread, workerData } = require('node:worker_threads');
+const { upcomingLift, checkRestrictionEndpoints } = require('./helpers/restrictionEndpoints');
 
 const role = 'forge_page4';
 const pgEnv = { PATH: process.env.PATH, LC_ALL: 'C', TZ: 'UTC' };
@@ -507,6 +508,8 @@ async function inspectRestriction(owner, ids, activityId, report, start) {
   const result = await api(owner, '/plans/today?date=' + today);
   const execution = ui.normalizeExecution(result);
   await check(label + ' retained facts and assignment on reload', async () => {
+    assert.equal(checkinData.restriction.code, level === 9 ? 'INJURY_HOLD' : 'ACTIVE_INJURY');
+    assert.equal(checkinData.restriction.blocked, level === 9);
     assert.equal(readiness.score, 95);
     assert.deepEqual(active, report);
     assert.equal(checkinData.user_id, owner.id);
@@ -592,7 +595,7 @@ async function inspectRestriction(owner, ids, activityId, report, start) {
   await check(label + ' plan and progress preserved', async () => assert.deepEqual(await planState(owner), before));
 }
 
-async function unavailable(owner, start, report) {
+async function unavailable(owner, start, report, endpoints) {
   const before = await planState(owner);
   const offset = fs.statSync(workerData.log).size;
   await db.dbRun('ALTER TABLE injury_logs RENAME TO page4_hidden_injuries');
@@ -615,6 +618,7 @@ async function unavailable(owner, start, report) {
       });
     }
     await blocked(owner, start, 'unavailable injury data');
+    await endpoints('RESTRICTIONS_UNAVAILABLE');
     await check('PostgreSQL confirmed the missing restriction read', () => {
       assert.match(fs.readFileSync(workerData.log).subarray(offset).toString(), /relation "injury_logs" does not exist/);
     });
@@ -648,6 +652,10 @@ async function safety(owner, ids, activityId) {
   let pending;
   await check('replacement preview before hold', async () => { pending = await preview(owner); });
   const baseline = await planState(owner);
+  const lift = upcomingLift(baseline.plans[0], today);
+  const endpoints = (code, label) => checkRestrictionEndpoints(check,
+    (url, body) => request(owner, url, body), lift, code, label);
+  await endpoints(null);
   const { injury } = await api(owner, '/injury', { date: today, body_part: 'neck', pain_level: 9 }, 201);
   assert.deepEqual([injury.user_id, injury.body_part, injury.pain_level, injury.cleared], [owner.id, 'neck', 9, 0]);
   await check('new severe hold between preview and acceptance preserves plan and explains rejection', async () => {
@@ -664,6 +672,8 @@ async function safety(owner, ids, activityId) {
     const updated = await db.withPlanningInputMutation(owner.id, tx => tx.run(
       'UPDATE injury_logs SET pain_level=? WHERE id=? AND user_id=? AND cleared=0', [level, injury.id, owner.id]));
     assert.equal(updated.changes, 1);
+    const code = level === 9 ? 'INJURY_HOLD' : 'ACTIVE_INJURY';
+    await endpoints(code, code + ' pain=' + level);
     await check('retained neck level ' + level, () =>
       inspectRestriction(owner, ids, activityId, { ...injury, pain_level: level }, start));
     await check('neck ' + level + ' still uses the original prescription and progress', async () =>
@@ -683,7 +693,7 @@ async function safety(owner, ids, activityId) {
     assert.deepEqual((await planState(owner)).plans, baseline.plans);
     await readPlan(owner, ids);
   });
-  await check('restriction outage and recovery', () => unavailable(owner, start, injury));
+  await check('restriction outage and recovery', () => unavailable(owner, start, injury, endpoints));
 }
 
 // J08 has its own owners. Do not rely on a successful planner run to test erasure.
@@ -851,6 +861,7 @@ async function runGroup() {
     }
     // Stub only the model boundary, before route destructuring. No provider keys or Stripe SDK.
     const ai = require('../src/services/ai');
+    ai.generateRunBrief = async () => ({});
     for (const name of ['generateRunFeedback', 'generateWeeklyInsight', 'generateLiftPlan',
       'generateWorkoutRecommendation', 'generateBodyPartWorkout', 'generateRecoveryAdjustment']) {
       ai[name] = async () => { modelCalls.push(name); return null; };
