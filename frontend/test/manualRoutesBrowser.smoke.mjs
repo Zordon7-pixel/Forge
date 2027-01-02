@@ -252,8 +252,50 @@ try {
       throw error
     }
   }
-  await map.hover(); let box=await map.boundingBox()
-  await page.mouse.move(box.x+box.width/2,box.y+box.height/2); await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up()
+  // The aria-label is installed with the gesture listeners. Tile state alone
+  // does not establish editor readiness; library loading disables map input.
+  await expect(map).toHaveAttribute('aria-label', /Long-press to set a start/)
+  await expect(page.locator('.manual-route-map')).toHaveCSS('pointer-events', 'auto')
+  await map.evaluate(node => {
+    const events=[]
+    const record=event => {
+      if(events.length>=32) return
+      const r=node.getBoundingClientRect()
+      events.push({type:event.type,trusted:event.isTrusted,pointerType:event.pointerType,
+        time:event.timeStamp,x:event.clientX,y:event.clientY,buttons:event.buttons,
+        inMap:node.contains(event.target),control:!!event.target.closest('.leaflet-control'),
+        scrollY,map:{x:r.x,y:r.y,width:r.width,height:r.height},
+        pointerEvents:getComputedStyle(node).pointerEvents})
+    }
+    const types=['pointerdown','pointermove','pointerup','pointercancel']
+    for(const type of types) document.addEventListener(type,record,true)
+    node.smokeGesture={events,dispose:()=>types.forEach(type=>document.removeEventListener(type,record,true))}
+  })
+  let holding=false, gestureStage='hover'
+  try {
+    // Playwright checks layout stability and hit targeting at the same point
+    // used for mouse.down; do not recompute a possibly offscreen box center.
+    await map.hover()
+    gestureStage='hold'; holding=true
+    await page.mouse.down()
+    assert.equal(await map.evaluate(node=>node.smokeGesture.events.some(event=>
+      event.type==='pointerdown' && event.trusted && event.pointerType==='mouse'
+      && event.buttons===1 && event.inMap && !event.control)),true,'real press reaches map canvas')
+    // Observe the real browser timer's result BEFORE releasing (pointerup
+    // cancels it). No clock mocking, synthetic event, sleep or timeout increase.
+    await expect(page.locator('.leaflet-overlay-pane path')).toHaveCount(1)
+    gestureStage='recognized'
+  } finally {
+    try { if(holding) await page.mouse.up() }
+    finally {
+      const events=await map.evaluate(node=>{
+        const {events,dispose}=node.smokeGesture; dispose(); delete node.smokeGesture; return events
+      })
+      const diagnostic={stage:gestureStage,events}
+      writeFileSync(path.join(artifacts,'long-press.json'),JSON.stringify(diagnostic,null,2))
+      console.log('Long-press event/layout evidence: '+JSON.stringify(diagnostic))
+    }
+  }
   await expect(page.locator('.leaflet-overlay-pane path')).toHaveCount(1)
   await page.getByLabel('New leg mode').selectOption('straight')
   await expect(page.getByRole('status').filter({hasText:'Planned straight line'})).toBeVisible()
