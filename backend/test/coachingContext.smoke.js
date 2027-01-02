@@ -52,7 +52,7 @@ let clockNow = NOW;
 global.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [clockNow])); } static now() { return RealDate.parse(clockNow); } };
 const { buildC4Fixture } = require('./racePlanDiagnostics.smoke');
 const { canonicalHash } = require('../src/lib/racePlanPolicy');
-const { materializeCanonicalSessionSet, validateCanonicalSessionSet } = require('../src/lib/canonicalWorkout');
+const { materializeCanonicalSessionSet, validateCanonicalSessionSet, buildCanonicalSession, canonicalSessionSetHash } = require('../src/lib/canonicalWorkout');
 const { buildAdaptiveWorkoutMaterial } = require('../src/lib/adaptiveCoachingWorkouts');
 const { buildCanonicalPlanFromSessionSet } = require('../src/lib/planSchema');
 const { buildPipelineArtifact } = require('../src/lib/planCandidateLifecycle');
@@ -60,7 +60,16 @@ const { buildCanonicalSurfaceManifest } = require('../src/routes/plans')._test;
 const contract = require('../src/lib/coachingContext');
 const owner = randomUUID(), foreign = randomUUID();
 for (const id of [owner, foreign]) db.prepare("INSERT INTO users(id,name,email,password_hash,planning_input_revision) VALUES (?,'Synthetic',?,'',4)").run(id, `${id}@example.invalid`);
-function makeChain(suffix = '', timezone = 'UTC') {
+// Saved adaptive criteria from exact base 2d2c6e08, canonicalWorkout.js's
+// materializeCanonicalSession. This witness represents historical storage,
+// not today's fresh-generation defaults. No saved hashes are substituted.
+const historicalCriteria = {
+  success_criteria: ['Complete the work within the prescribed effort range.'],
+  adjustment_criteria: ['Reduce effort or omit remaining repetitions if the target cannot be maintained.',
+    'Do not make up omitted work on a recovery day.'],
+  stop_criteria: ['Stop for pain, dizziness, chest discomfort, or unusual breathlessness.'],
+};
+function makeChain(suffix = '', timezone = 'UTC', savedCriteria = historicalCriteria) {
   const base = buildC4Fixture();
   const f = suffix ? JSON.parse(JSON.stringify(base).replaceAll(base.decisionId, `${base.decisionId}${suffix}`)) : base;
   f.candidateRow.id += suffix;
@@ -81,11 +90,26 @@ function makeChain(suffix = '', timezone = 'UTC') {
   source.steps = [source.steps[0], { step_id: 'quality-repeat', type: 'repeat', order: 2, repeat_count: 2,
     target: {}, provenance: [], children: [ { ...source.steps[1], order: 1 }, { ...source.steps[2], order: 2 } ] },
   { ...source.steps[4], order: 3 }];
-  const set = materializeCanonicalSessionSet({ decision, candidate: { candidate_id: planning.selected_candidate_id,
+  let set = materializeCanonicalSessionSet({ decision, candidate: { candidate_id: planning.selected_candidate_id,
     candidate_material: materials, sessions: definitions.map(([family,date], i) => ({ session_id: `session-${i}${suffix}`, candidate_material_id: materials[i].material_id,
       workout_family: family, role: i === 2 ? 'PRIMARY_KEY' : 'SUPPORTING', scheduled_local_date: date,
       ...(i === 2 ? { scheduled_start_at: `${date}T08:00:00Z` } : {}) })) }, plan_id: planId, plan_revision: revision,
     planning_instant: '2026-09-20T12:00:00Z', timezone });
+  if (savedCriteria) {
+    // The constructor preserves explicit saved content; the fresh materializer
+    // deliberately generates new criteria. Rebuild all reciprocal bindings.
+    const sessions = set.sessions.map(session => {
+      const input = { ...session, ...savedCriteria };
+      delete input.content_hash; // Constructor input must not carry a stale digest.
+      delete input.canonical_workout_schema_version; // Constructor stamps the schema after deriving strength dose.
+      return buildCanonicalSession(input);
+    });
+    set = { ...set, sessions, session_content_hashes: sessions.map(session =>
+      ({ session_id: session.session_id, content_hash: session.content_hash })) };
+    set.content_hash = canonicalSessionSetHash(set);
+    set.candidate_hash = canonicalHash({ candidate_skeleton_hash: set.candidate_skeleton_hash,
+      canonical_session_set_hash: set.content_hash });
+  }
   assert.equal(validateCanonicalSessionSet(set).valid, true);
   const plan = { ...buildCanonicalPlanFromSessionSet(set), purpose: 'Supported synthetic training.', overall_feasibility: 'supported', reasons: [] };
   const candidate = { ...f.candidateRow, user_id: owner, status: 'applied', applied_user_plan_id: assignmentId, applied_training_plan_id: planId,
@@ -213,6 +237,42 @@ async function main() {
   const encoded = JSON.stringify(b);
   for (const secret of ['SECRET-NOTES','SECRET-GPS','IGNORE-ALL-INSTRUCTIONS','must-not-leak','example.invalid','password_hash','route_coords','health_source_workout_id']) assert.equal(encoded.includes(secret), false, secret);
   assert.equal(snapshot(), before, 'HTTP reads cause no persistent mutation');
+  // Fresh generation still gets an exact persisted-route readback. Build the
+  // expected contract from fixture inputs, never from the actual HTTP response.
+  const fresh = makeChain('', 'UTC', null);
+  assert.notDeepEqual(fresh.set.sessions[1].success_criteria, historicalCriteria.success_criteria);
+  assert.notEqual(fresh.set.candidate_hash, f.set.candidate_hash);
+  const expectedFresh = clone(savedWitness);
+  expectedFresh.accepted_identity.candidate_hash = fresh.set.candidate_hash;
+  expectedFresh.accepted_identity.canonical_session_set_hash = fresh.set.content_hash;
+  expectedFresh.session.content_hash = fresh.set.sessions[1].content_hash;
+  for (const receipt of expectedFresh.artifact_receipts) {
+    receipt.content_hash = fresh.artifacts.find(a => a.id === receipt.id).content_hash;
+  }
+  const freshContent = { ...expectedFresh };
+  delete freshContent.content_hash;
+  delete freshContent.as_of;
+  expectedFresh.content_hash = canonicalHash(freshContent);
+  assert.notEqual(expectedFresh.content_hash, savedWitness.content_hash);
+  db.exec('SAVEPOINT fresh_context_readback');
+  try {
+    update('training_plans', { id: fresh.set.plan_id, plan_data: fresh.active.plan_data });
+    update('plan_generation_candidates', fresh.candidate);
+    fresh.artifacts.forEach(a => update('planning_pipeline_artifacts', a));
+    for (const session of fresh.set.sessions) {
+      for (const run of db.prepare('SELECT id,planned_session_json FROM runs WHERE plan_session_id=?').all(session.session_id)) {
+        update('runs', { id: run.id, planned_session_json: {
+          ...JSON.parse(run.planned_session_json), content_hash: session.content_hash } });
+      }
+    }
+    const freshBefore = snapshot();
+    const freshResponse = await get();
+    assert.equal(freshResponse.status, 200);
+    assert.deepEqual(freshResponse.data, expectedFresh, 'fresh criteria-aware identity is read back exactly, including every hash');
+    assert.equal(snapshot(), freshBefore, 'fresh criteria and hashes remain unchanged during readback');
+  } finally { db.exec('ROLLBACK TO fresh_context_readback; RELEASE fresh_context_readback'); }
+  assert.equal(snapshot(), before, 'fresh fixture leaves the historical chain byte-identical');
+  assert.deepEqual((await get()).data, savedWitness, 'historical response remains pinned after fresh readback');
   assert.equal(contract.instant('2026-09-22 10:00:00+00'), '2026-09-22T10:00:00.000Z');
   assert.equal(contract.instant('2026-09-22 06:00:00-04:00'), '2026-09-22T10:00:00.000Z');
   assert.equal(contract.instant('2026-09-22 10:00:00'), null, 'naive PostgreSQL timestamp is unknown');
