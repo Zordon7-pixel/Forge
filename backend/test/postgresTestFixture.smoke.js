@@ -4,9 +4,33 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomBytes } = require('node:crypto');
 const { createPostgresTestFixture, TOOLS } = require('../scripts/postgres-test-fixture');
 const { runSmokeSuite } = require('../scripts/run-smoke-suite');
-const parent = fs.mkdtempSync(os.tmpdir() + path.sep);
+// Official configure-image-data.sh schema, Ubuntu26/20261220.41.
+const imageVersion = '20261220.41.1';
+const imageData = [
+  { group: 'Operating System', detail: 'Ubuntu\n26.04' },
+  { group: 'Runner Image', detail: [
+    'Image: ubuntu-26.04', 'Version: ' + imageVersion,
+    'Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261220.41/images/ubuntu/Ubuntu2604-Readme.md',
+    'Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261220.41',
+  ].join('\n') },
+];
+// Six additional workspace characters overflow the canonical g2q(8)/p-(6)
+// layout. Allocate an exclusive, private two-character workspace instead; never
+// shorten the helper's socket guard or move outside the inherited TMPDIR.
+function createWorkspace(root) {
+  for (let attempt = 0; attempt < 256; attempt++) {
+    const dir = path.join(root, randomBytes(1).toString('hex'));
+    try { fs.mkdirSync(dir, { mode: 0o700 }); return dir; }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  throw Error('Cannot allocate private contract workspace');
+}
+const inheritedTemp = os.tmpdir();
+const parent = createWorkspace(inheritedTemp);
+const parentIdentity = fs.lstatSync(parent);
 let checks = 0;
 function check(name, fn) { fn(); checks++; console.log('PASS', name); }
 function harness(options = {}) {
@@ -14,19 +38,28 @@ function harness(options = {}) {
   const directory = '/usr/lib/postgresql/17/bin';
   const env = { PATH: directory, TMPDIR: parent, ...(options.ci ? { CI: 'true', GITHUB_ACTIONS: 'true',
     RUNNER_ENVIRONMENT: 'github-hosted', RUNNER_OS: 'Linux', RUNNER_ARCH: 'X64',
-    GITHUB_RUN_ID: '1', GITHUB_JOB: 'test', GITHUB_WORKSPACE: '/workspace', RUNNER_TEMP: parent, ImageVersion: 'synthetic' } : {}), ...options.env };
+    GITHUB_RUN_ID: '1', GITHUB_JOB: 'test', GITHUB_WORKSPACE: '/workspace', RUNNER_TEMP: parent, ImageVersion: imageVersion } : {}), ...options.env };
+  const markerStat = () => ({ uid: options.badImage ? 1000 : 0, mode: options.markerMode ?? 0o644,
+    isFile: () => !options.markerDirectory, isSymbolicLink: () => !!options.markerSymlink });
   const io = { ...fs,
+    lstatSync(p) {
+      if (p === '/imagegeneration/imagedata.json') {
+        if (options.markerMissing) throw Error('missing marker');
+        return markerStat();
+      }
+      return fs.lstatSync(p);
+    },
     realpathSync(p) { if (p.endsWith('/' + options.mixedDirectory)) return '/different/bin/' + options.mixedDirectory;
       if (p === directory || p.startsWith(directory + '/')) return p; throw Error('absent'); },
     statSync(p) {
-      if (p === '/imagegeneration/imagedata.json') return { uid: options.badImage ? 1000 : 0, mode: 0o644, isFile: () => true };
+      if (p === '/imagegeneration/imagedata.json') return markerStat();
       if (p.startsWith(directory)) return { isFile: () => true };
       return fs.statSync(p);
     },
     accessSync(p) { if (p.endsWith('/' + options.notExecutable)) throw Error('not executable'); },
     readFileSync(p, encoding) {
-      if (p === '/imagegeneration/imagedata.json') return JSON.stringify({ image_version: 'synthetic' });
-      if (p === '/etc/os-release') return `ID=ubuntu\nVERSION_CODENAME=${options.codename || 'noble'}\n`;
+      if (p === '/imagegeneration/imagedata.json') return options.rawImage ?? JSON.stringify(options.imageData === undefined ? imageData : options.imageData);
+      if (p === '/etc/os-release') return `ID=${options.osId || 'ubuntu'}\nVERSION_CODENAME=${options.codename || 'resolute'}\n`;
       return fs.readFileSync(p, encoding);
     },
   };
@@ -45,9 +78,45 @@ try {
     const h = harness(), f = h.setup();
     assert.equal(h.installs(), 0); assert(f.env.PATH.startsWith('/usr/lib/postgresql/17/bin:'));
     assert(path.isAbsolute(f.env.TMPDIR)); assert.notEqual(f.env.TMPDIR, parent);
+    assert.equal(fs.statSync(parent).mode & 0o777, 0o700);
+    assert.equal(path.dirname(parent), inheritedTemp);
     assert.equal(fs.statSync(f.env.TMPDIR).mode & 0o777, 0o700);
     assert(Buffer.byteLength(path.join(f.env.TMPDIR, 'forge-j08-pg-XXXXXX/.s.PGSQL.5432')) < 104);
     f.cleanup(); f.cleanup(); assert(!fs.existsSync(f.env.TMPDIR)); assert(fs.existsSync(parent));
+  });
+  check('exact canonical g2q-eight / real p-six / private contract workspace socket budget', () => {
+    // Exact host controller spelling from qa-fixture/ENVIRONMENT.json. Logical
+    // paths use a filesystem double; all real allocations remain in our workspace.
+    const controller = '/Users/zordon/.hermes/cache/scratch/g2qns7naz53';
+    assert.match(path.basename(controller), /^g2q[a-z0-9_]{8}$/);
+    const realRunner = fs.mkdtempSync(path.join(parent, 'p-'));
+    const workspace = createWorkspace(realRunner);
+    assert.match(path.basename(realRunner), /^p-[A-Za-z0-9]{6}$/);
+    const runner = path.join(controller, path.basename(realRunner));
+    try {
+      for (const name of [path.basename(workspace), 'ABCDEF']) {
+        const logicalParent = path.join(runner, name), allocations = new Map();
+        const h = harness({ env: { TMPDIR: logicalParent } });
+        h.io.mkdtempSync = prefix => {
+          assert.equal(prefix, path.join(logicalParent, 'p-'));
+          const real = fs.mkdtempSync(path.join(workspace, 'p-'));
+          const logical = path.join(logicalParent, path.basename(real));
+          allocations.set(logical, real); return logical;
+        };
+        h.io.lstatSync = p => fs.lstatSync(allocations.get(p) || p);
+        h.io.rmSync = (p, options) => {
+          assert(allocations.has(p)); fs.rmSync(allocations.get(p), options);
+        };
+        if (name === 'ABCDEF') assert.throws(h.setup, /too long/);
+        else {
+          const f = h.setup();
+          assert.equal(Buffer.byteLength(path.join(f.env.TMPDIR, 'forge-j08-pg-XXXXXX/.s.PGSQL.5432')), 102);
+          f.cleanup(); assert(fs.existsSync(workspace)); assert(fs.existsSync(realRunner));
+        }
+        assert.deepEqual(fs.readdirSync(workspace), []);
+      }
+    } finally { fs.rmSync(realRunner, { recursive: true }); }
+    assert(fs.existsSync(parent)); assert(fs.existsSync(inheritedTemp));
   });
   for (const tool of TOOLS) for (const failure of ['missing', 'notExecutable']) check(`${failure} ${tool} rejected, no local install`, () => {
     const h = harness({ [failure]: tool }); assert.throws(h.setup); assert.equal(h.installs(), 0);
@@ -63,7 +132,56 @@ try {
   ]) check('local/spoofed/unsupported context cannot provision ' + JSON.stringify(options), () => {
     const h = harness({ absent: true, ...options }); assert.throws(h.setup); assert.equal(h.installs(), 0);
   });
+  const withDetail = detail => [imageData[0], { group: 'Runner Image', detail }];
+  const detail = imageData[1].detail;
+  const badMetadata = [
+    ['old invented object schema', { imageData: { image_version: imageVersion } }],
+    ['null metadata', { imageData: null }], ['empty rows', { imageData: [] }],
+    ['null row', { imageData: [null] }],
+    ['missing runner row', { imageData: [imageData[0]] }],
+    ['missing detail', { imageData: [{ group: 'Runner Image' }] }],
+    ['non-string detail', { imageData: [{ group: 'Runner Image', detail: {} }] }],
+    ['duplicate runner row', { imageData: [...imageData, imageData[1]] }],
+    ['conflicting runner row', { imageData: [...imageData, { group: 'Runner Image', detail: detail.replace(imageVersion, '20261221.1.1') }] }],
+    ['case-ambiguous row', { imageData: [...imageData, { group: 'runner image', detail }] }],
+    ['padded row label', { imageData: [...imageData, { group: 'Runner Image ', detail }] }],
+    ['missing version', { imageData: withDetail(detail.replace('Version: ' + imageVersion + '\n', '')) }],
+    ['duplicate version', { imageData: withDetail(detail + '\nVersion: ' + imageVersion) }],
+    ['ambiguous versions', { imageData: withDetail(detail + '\nVersion: 20261221.1.1') }],
+    ['unstructured version', { imageData: withDetail(detail.replace(imageVersion, 'synthetic')) }],
+    ['missing image label', { imageData: withDetail(detail.replace('Image: ubuntu-26.04\n', '')) }],
+    ['duplicate image label', { imageData: withDetail(detail + '\nImage: ubuntu-26.04') }],
+    ['unsupported image label', { imageData: withDetail(detail.replace('ubuntu-26.04', 'ubuntu-28.04')) }],
+    ['arm image label', { imageData: withDetail(detail.replace('ubuntu-26.04', 'ubuntu-26.04-arm')) }],
+    ['codename label mismatch', { codename: 'noble' }], ['non-Ubuntu', { osId: 'debian' }],
+    ['missing ImageVersion', { env: { ImageVersion: '' } }],
+    ['prefix-only ImageVersion', { env: { ImageVersion: '20261220.41' } }],
+    ['malformed detail line', { imageData: withDetail(detail.replace('Version: ', 'Version=')) }],
+    ['nonofficial software URL', { imageData: withDetail(detail.replace('https://github.com/actions/runner-images/blob', 'https://example.invalid/blob')) }],
+    ['mismatched release', { imageData: withDetail(detail.replace('%2F20261220.41', '%2F20261221.1')) }],
+    ['malformed JSON', { rawImage: '{private-marker-sentinel' }],
+    ['missing marker', { markerMissing: true }], ['symlink marker', { markerSymlink: true }],
+    ['directory marker', { markerDirectory: true }],
+    ['group-writable marker', { markerMode: 0o664 }], ['world-writable marker', { markerMode: 0o646 }],
+  ];
+  for (const [name, options] of badMetadata) check('reject ' + name + ' before provisioning/spawn', () => {
+    const before = fs.readdirSync(parent), h = harness({ ci: true, absent: true, ...options });
+    let children = 0;
+    assert.throws(() => runSmokeSuite({ setup: h.setup, spawn() { children++; }, log: () => {} }), error => {
+      assert.match(error.message, /Unverified GitHub hosted runner image|Unsupported PGDG Ubuntu/);
+      assert(!error.message.includes('private-marker-sentinel')); return true;
+    });
+    assert.equal(h.installs(), 0); assert.equal(children, 0); assert.deepEqual(fs.readdirSync(parent), before);
+  });
   check('hosted provisioning success is revalidated', () => { const h = harness({ ci: true, absent: true }), f = h.setup(); assert.equal(h.installs(), 1); f.cleanup(); });
+  for (const [major, codename] of [['22', 'jammy'], ['24', 'noble']]) check('matching supported Ubuntu ' + major + ' metadata', () => {
+    const rows = withDetail(detail);
+    // Only replace OS labels/URLs, retaining the exact image version and tag.
+    rows[1].detail = detail.replaceAll('ubuntu-26.04', `ubuntu-${major}.04`)
+      .replaceAll('ubuntu26', `ubuntu${major}`).replaceAll('Ubuntu2604', `Ubuntu${major}04`);
+    const h = harness({ ci: true, absent: true, imageData: rows, codename }), f = h.setup();
+    assert.equal(h.installs(), 1); f.cleanup();
+  });
   for (const failure of ['installFailure', 'revalidationFailure']) check(failure + ' stops setup and cleans owned temp', () => {
     const before = fs.readdirSync(parent), h = harness({ ci: true, absent: true, [failure]: true });
     assert.throws(h.setup); assert.equal(h.installs(), 1); assert.deepEqual(fs.readdirSync(parent), before);
@@ -113,4 +231,9 @@ try {
   });
   assert.deepEqual(fs.readdirSync(parent), []);
   console.log(`POSTGRES TEST FIXTURE CONTRACT OK (${checks} checks; isolated doubles, no PG/install/network)`);
-} finally { fs.rmSync(parent, { recursive: true, force: true }); }
+} finally {
+  const current = fs.lstatSync(parent);
+  assert(!current.isSymbolicLink()); assert.equal(current.ino, parentIdentity.ino); assert.equal(current.dev, parentIdentity.dev);
+  fs.rmSync(parent, { recursive: true, force: false });
+  assert(fs.existsSync(inheritedTemp));
+}

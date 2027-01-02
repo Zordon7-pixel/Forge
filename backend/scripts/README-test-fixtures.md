@@ -33,9 +33,17 @@ behavior. The runner never pretends those real tests passed.
 Provisioning is visible in the log and isolated in
 `provision-postgres-test-fixture.sh` for review. Eligibility requires Linux x64,
 GitHub Actions + github-hosted runner signals, job/run/workspace/temp metadata,
-and a root-owned non-group/world-writable `/imagegeneration/imagedata.json`
-whose image_version matches ImageVersion. Ubuntu codename must be jammy, noble or
-resolute. Missing/unrecognized image metadata or architecture fails closed.
+and a root-owned regular, non-symlink, non-group/world-writable
+`/imagegeneration/imagedata.json`. The official `configure-image-data.sh` emits
+an array of `{group, detail}` rows. Exactly one `Runner Image` row must contain
+the four newline-delimited `Image`, `Version`, `Included Software`, and
+`Image Release` fields. Its full numeric `Version` must exactly match
+`ImageVersion`; the Ubuntu image label must match the supported OS codename
+(22.04/jammy, 24.04/noble, 26.04/resolute). Documentation/release URLs must match
+the official runner-images paths for that label and version. Missing, malformed,
+duplicate or ambiguous rows/fields, mismatched labels/versions, unsafe markers
+and unsupported architectures fail closed. Diagnostics contain fixed reasons,
+not marker contents or arbitrary environment values.
 These are hosted-image eligibility checks, not cryptographic remote attestation;
 a local administrator able to forge the entire root-owned image is outside this
 operational guard. CI=true or spoofed CI environment without that image is rejected.
@@ -69,6 +77,27 @@ mocked. It verifies setup-before-spawn, actual full sorted smoke inventory plus
 concurrentPlan.test.js, both racePlanQuality modes, fail-fast nonzero propagation,
 cleanup/ownership, version/completeness failures, and CI eligibility failures.
 The normal runner discovers the new contract test just like every other smoke.
+
+The contract owns an exclusive mode-0700 two-character workspace inside its
+inherited TMPDIR. This avoids adding six workspace characters on top of the
+controller's `g2q` plus eight-character Python suffix and the runner's `p-` plus
+six-character suffix. The unchanged helper still allocates its own `p-*`
+directory and enforces the unchanged socket limit. For the actual host controller
+prefix this contract layout consumes 102 bytes including the longest socket
+suffix; the old layout consumed 106 and correctly failed the `<104` guard.
+Contract cleanup checks its workspace inode/device and removes only that
+workspace, preserving the inherited runner/controller directories. A regression
+uses the exact recorded canonical path with filesystem doubles and real six-character
+runner/helper allocations, rejecting the old layout. These logical paths are
+mapped to contract-owned disk resources, not written outside the permitted TMPDIR.
+
+The initial exact-SHA CI run (53265780938, 8963c812) failed before provisioning:
+the former double and parser incorrectly assumed an `image_version` object field.
+The corrected schema fixture follows the supplied official Ubuntu26/20261220.41
+image generator and the observed version 20261220.41.1. The original CI failure
+and host QA nesting failure remain RED evidence; neither is relabeled as a pass.
+Focused contracts establish parsing and cleanup behavior only. Real PGDG
+provisioning has **not yet been exercised** by this CI run.
 
 Run focused syntax checks with `node --check` and `bash -n`. Actual PGDG package
 availability, hosted-image metadata and maintainer-script behavior still require
